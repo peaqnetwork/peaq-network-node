@@ -18,6 +18,11 @@ pub mod wrapper;
 pub use wrapper::*;
 pub mod zenlink;
 pub use zenlink::*;
+pub mod check_nonzero_sender;
+pub mod evm_origin;
+pub mod small_order;
+#[cfg(test)]
+mod mock;
 
 // Contracts price units.
 pub const TOKEN_DECIMALS: u32 = 18;

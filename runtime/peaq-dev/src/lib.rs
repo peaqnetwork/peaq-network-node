@@ -22,8 +22,7 @@ use sp_core::crypto::AccountId32;
 use cumulus_primitives_core::AggregateMessageOrigin;
 use pallet_ethereum::{Call::transact, PostLogContent, Transaction as EthereumTransaction};
 use pallet_evm::{
-	Account as EVMAccount, EnsureAddressTruncated, FeeCalculator, GasWeightMapping,
-	HashedAddressMapping, Runner,
+	Account as EVMAccount, FeeCalculator, GasWeightMapping, HashedAddressMapping, Runner,
 };
 use parity_scale_codec::Encode;
 use peaq_pallet_did::{did::Did, structs::Attribute as DidAttribute};
@@ -715,8 +714,8 @@ impl pallet_evm::Config for Runtime {
 	type WeightPerGas = WeightPerGas;
 	type GasWeightMapping = pallet_evm::FixedGasWeightMapping<Self>;
 	type BlockHashMapping = pallet_ethereum::EthereumBlockHashMapping<Self>;
-	type CallOrigin = EnsureAddressTruncated;
-	type WithdrawOrigin = EnsureAddressTruncated;
+	type CallOrigin = runtime_common::evm_origin::EnsureAddressTruncatedNonZero;
+	type WithdrawOrigin = runtime_common::evm_origin::EnsureAddressTruncatedNonZero;
 	type AddressMapping = AddressUnification;
 	type Currency = Balances;
 	type RuntimeEvent = RuntimeEvent;
@@ -1169,7 +1168,7 @@ construct_runtime!(
 pub type SignedExtra = cumulus_pallet_weight_reclaim::StorageWeightReclaim<
 	Runtime,
 	(
-		frame_system::CheckNonZeroSender<Runtime>,
+		runtime_common::check_nonzero_sender::CheckNonZeroSender<Runtime>,
 		frame_system::CheckSpecVersion<Runtime>,
 		frame_system::CheckTxVersion<Runtime>,
 		frame_system::CheckGenesis<Runtime>,
