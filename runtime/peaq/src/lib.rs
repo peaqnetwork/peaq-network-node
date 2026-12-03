@@ -12,7 +12,7 @@ use cumulus_pallet_parachain_system::RelayNumberMonotonicallyIncreases;
 use fp_rpc::TransactionStatus;
 use frame_system::{
 	limits::{BlockLength, BlockWeights},
-	EnsureRoot, EnsureSigned, EnsureWithSuccess,
+	EnsureRoot, EnsureRootWithSuccess, EnsureSigned, EnsureWithSuccess,
 };
 use sp_core::crypto::AccountId32;
 
@@ -211,7 +211,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   `spec_version`, and `authoring_version` are the same between Wasm and native.
 	// This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
 	//   the compatible custom types.
-	spec_version: 115,
+	spec_version: 116,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 2,
@@ -342,7 +342,10 @@ impl frame_system::Config for Runtime {
 	type Nonce = Nonce;
 	type Block = Block;
 	/// The basic call filter to use in dispatchable.
-	type BaseCallFilter = BaseFilter;
+	type BaseCallFilter = frame_support::traits::InsideBoth<
+		BaseFilter,
+		frame_support::traits::InsideBoth<SafeMode, TxPause>,
+	>;
 	/// Block & extrinsics weights: base values and limits.
 	type BlockWeights = RuntimeBlockWeights;
 	/// The maximum length of a block (in bytes).
@@ -1191,6 +1194,8 @@ construct_runtime!(
 		MessageQueue: pallet_message_queue::{Pallet, Call, Storage, Event<T>} = 42,
 
 		Vesting: pallet_vesting = 50,
+		SafeMode: pallet_safe_mode = 51,
+		TxPause: pallet_tx_pause = 52,
 
 		// Include the custom pallets
 		PeaqDid: peaq_pallet_did::{Pallet, Call, Storage, Event<T>} = 100,
@@ -2297,6 +2302,62 @@ impl pallet_multisig::Config for Runtime {
 	type MaxSignatories = MaxSignatories;
 	type WeightInfo = ();
 	type BlockNumberProvider = System;
+}
+
+/// Pallets whose calls stay available while safe mode is on and that `TxPause` can never pause:
+/// block production, runtime upgrade and the sudo multisig. Root calls skip the filter anyway.
+pub const SAFE_MODE_WHITELISTED_PALLETS: &[&str] =
+	&["System", "Timestamp", "ParachainSystem", "Sudo", "Multisig", "SafeMode", "TxPause"];
+
+pub struct SafeModeWhitelistedCalls;
+impl Contains<RuntimeCall> for SafeModeWhitelistedCalls {
+	fn contains(call: &RuntimeCall) -> bool {
+		let pallet = frame_support::traits::GetCallMetadata::get_call_metadata(call).pallet_name;
+		SAFE_MODE_WHITELISTED_PALLETS.contains(&pallet)
+	}
+}
+
+pub struct TxPauseWhitelistedCalls;
+impl Contains<pallet_tx_pause::RuntimeCallNameOf<Runtime>> for TxPauseWhitelistedCalls {
+	fn contains(full_name: &pallet_tx_pause::RuntimeCallNameOf<Runtime>) -> bool {
+		SAFE_MODE_WHITELISTED_PALLETS
+			.iter()
+			.any(|p| p.as_bytes() == full_name.0.as_slice())
+	}
+}
+
+parameter_types! {
+	pub const SafeModeEnterDuration: BlockNumber = 3 * DAYS;
+	pub const SafeModeExtendDuration: BlockNumber = DAYS;
+}
+
+impl pallet_safe_mode::Config for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type Currency = Balances;
+	type RuntimeHoldReason = RuntimeHoldReason;
+	type WhitelistedCalls = SafeModeWhitelistedCalls;
+	// Only used by the permissionless `enter` / `extend`, which are disabled (no deposit).
+	type EnterDuration = SafeModeEnterDuration;
+	type EnterDepositAmount = ();
+	type ExtendDuration = SafeModeExtendDuration;
+	type ExtendDepositAmount = ();
+	type ForceEnterOrigin = EnsureRootWithSuccess<AccountId, SafeModeEnterDuration>;
+	type ForceExtendOrigin = EnsureRootWithSuccess<AccountId, SafeModeExtendDuration>;
+	type ForceExitOrigin = EnsureRoot<AccountId>;
+	type ForceDepositOrigin = EnsureRoot<AccountId>;
+	type ReleaseDelay = ();
+	type Notify = ();
+	type WeightInfo = pallet_safe_mode::weights::SubstrateWeight<Runtime>;
+}
+
+impl pallet_tx_pause::Config for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type RuntimeCall = RuntimeCall;
+	type PauseOrigin = EnsureRoot<AccountId>;
+	type UnpauseOrigin = EnsureRoot<AccountId>;
+	type WhitelistedCalls = TxPauseWhitelistedCalls;
+	type MaxNameLen = ConstU32<256>;
+	type WeightInfo = pallet_tx_pause::weights::SubstrateWeight<Runtime>;
 }
 
 cumulus_pallet_parachain_system::register_validate_block! {

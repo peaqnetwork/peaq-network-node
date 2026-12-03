@@ -1,0 +1,604 @@
+//! Safe mode / tx pause behaviour of the peaq runtime.
+
+use cumulus_primitives_core::{AggregateMessageOrigin, ParaId};
+use frame_support::{
+	assert_noop, assert_ok,
+	traits::{Contains, Hooks, PalletInfo, QueuePausedQuery},
+	weights::Weight,
+};
+use pallet_evm::AddressMapping;
+use peaq_runtime::{
+	self as runtime, AccountId, Balances, Executive, Runtime, RuntimeCall, RuntimeEvent,
+	RuntimeOrigin, SafeMode, System, TxPause, UncheckedExtrinsic,
+};
+use sp_core::{ecdsa, Pair, H160, H256, U256};
+use sp_runtime::{
+	traits::{Dispatchable, Keccak256},
+	BuildStorage, DispatchError, MultiAddress,
+};
+
+// Spec D2 values, written out on purpose so a config change has to update the spec too.
+const ENTER_BLOCKS: u32 = 43_200;
+const EXTEND_BLOCKS: u32 = 14_400;
+
+fn alice() -> AccountId {
+	AccountId::from([1u8; 32])
+}
+fn bob() -> AccountId {
+	AccountId::from([2u8; 32])
+}
+fn charlie() -> AccountId {
+	AccountId::from([3u8; 32])
+}
+
+fn new_test_ext() -> sp_io::TestExternalities {
+	let mut t = frame_system::GenesisConfig::<Runtime>::default().build_storage().unwrap();
+	pallet_balances::GenesisConfig::<Runtime> {
+		balances: vec![(alice(), 1 << 100), (bob(), 1 << 100), (charlie(), 1 << 100)],
+		..Default::default()
+	}
+	.assimilate_storage(&mut t)
+	.unwrap();
+	pallet_sudo::GenesisConfig::<Runtime> { key: Some(alice()) }
+		.assimilate_storage(&mut t)
+		.unwrap();
+	let mut ext = sp_io::TestExternalities::new(t);
+	ext.execute_with(|| System::set_block_number(1));
+	ext
+}
+
+fn filter(call: &RuntimeCall) -> bool {
+	<Runtime as frame_system::Config>::BaseCallFilter::contains(call)
+}
+
+fn remark() -> RuntimeCall {
+	RuntimeCall::System(frame_system::Call::remark { remark: vec![] })
+}
+
+fn transfer_keep_alive(to: AccountId) -> RuntimeCall {
+	RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+		dest: MultiAddress::Id(to),
+		value: 1_000,
+	})
+}
+
+fn call_name(pallet: &str, call: &str) -> pallet_tx_pause::RuntimeCallNameOf<Runtime> {
+	(pallet.as_bytes().to_vec().try_into().unwrap(), call.as_bytes().to_vec().try_into().unwrap())
+}
+
+const EVM_CALL_NAMES: [(&str, &str); 5] = [
+	("Ethereum", "transact"),
+	("EVM", "call"),
+	("EVM", "create"),
+	("EVM", "create2"),
+	("EVM", "withdraw"),
+];
+
+fn evm_calls() -> Vec<RuntimeCall> {
+	let source = H160::repeat_byte(0x11);
+	vec![
+		RuntimeCall::Ethereum(pallet_ethereum::Call::transact {
+			transaction: signed_legacy_tx(&eth_key(), H160::repeat_byte(0x22), 0),
+		}),
+		RuntimeCall::EVM(pallet_evm::Call::call {
+			source,
+			target: H160::repeat_byte(0x22),
+			input: vec![],
+			value: U256::zero(),
+			gas_limit: 21_000,
+			max_fee_per_gas: U256::zero(),
+			max_priority_fee_per_gas: None,
+			nonce: None,
+			access_list: vec![],
+		}),
+		RuntimeCall::EVM(pallet_evm::Call::create {
+			source,
+			init: vec![],
+			value: U256::zero(),
+			gas_limit: 21_000,
+			max_fee_per_gas: U256::zero(),
+			max_priority_fee_per_gas: None,
+			nonce: None,
+			access_list: vec![],
+		}),
+		RuntimeCall::EVM(pallet_evm::Call::create2 {
+			source,
+			init: vec![],
+			salt: H256::zero(),
+			value: U256::zero(),
+			gas_limit: 21_000,
+			max_fee_per_gas: U256::zero(),
+			max_priority_fee_per_gas: None,
+			nonce: None,
+			access_list: vec![],
+		}),
+		RuntimeCall::EVM(pallet_evm::Call::withdraw { address: source, value: 0 }),
+	]
+}
+
+/// Calls that must keep working while safe mode is on.
+fn safe_mode_allowed_calls() -> Vec<RuntimeCall> {
+	vec![
+		remark(),
+		RuntimeCall::Timestamp(pallet_timestamp::Call::set { now: 0 }),
+		RuntimeCall::ParachainSystem(
+			cumulus_pallet_parachain_system::Call::sudo_send_upward_message { message: vec![] },
+		),
+		RuntimeCall::Sudo(pallet_sudo::Call::sudo { call: Box::new(remark()) }),
+		RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+			other_signatories: vec![bob()],
+			call: Box::new(remark()),
+		}),
+		RuntimeCall::TxPause(pallet_tx_pause::Call::pause {
+			full_name: call_name("Balances", "transfer_keep_alive"),
+		}),
+		RuntimeCall::SafeMode(pallet_safe_mode::Call::force_exit {}),
+	]
+}
+
+/// Calls that safe mode must stop.
+fn safe_mode_blocked_calls() -> Vec<RuntimeCall> {
+	let mut calls = vec![
+		transfer_keep_alive(bob()),
+		RuntimeCall::Council(pallet_collective::Call::propose {
+			threshold: 1,
+			proposal: Box::new(remark()),
+			length_bound: 100,
+		}),
+		RuntimeCall::Utility(pallet_utility::Call::batch { calls: vec![] }),
+		RuntimeCall::PolkadotXcm(pallet_xcm::Call::transfer_assets {
+			dest: Box::new(xcm::latest::Location::parent().into()),
+			beneficiary: Box::new(xcm::latest::Location::parent().into()),
+			assets: Box::new(xcm::latest::Assets::new().into()),
+			fee_asset_item: 0,
+			weight_limit: xcm::latest::WeightLimit::Unlimited,
+		}),
+		RuntimeCall::Contracts(pallet_contracts::Call::call {
+			dest: MultiAddress::Id(bob()),
+			value: 0,
+			gas_limit: Weight::zero(),
+			storage_deposit_limit: None,
+			data: vec![],
+		}),
+	];
+	calls.extend(evm_calls());
+	calls
+}
+
+fn eth_key() -> ecdsa::Pair {
+	ecdsa::Pair::from_seed(&[7u8; 32])
+}
+
+fn eth_address(key: &ecdsa::Pair) -> H160 {
+	let msg = [0u8; 32];
+	let sig = key.sign_prehashed(&msg);
+	let pubkey = sp_io::crypto::secp256k1_ecdsa_recover(&sig.0, &msg).ok().expect("recoverable");
+	H160::from(H256::from(<Keccak256 as sp_runtime::traits::Hash>::hash(&pubkey).0))
+}
+
+fn signed_legacy_tx(key: &ecdsa::Pair, to: H160, value: u128) -> pallet_ethereum::Transaction {
+	let msg = ethereum::LegacyTransactionMessage {
+		nonce: U256::zero(),
+		gas_price: U256::from(1_000_000_000_000u64),
+		gas_limit: U256::from(100_000u64),
+		action: ethereum::TransactionAction::Call(to),
+		value: U256::from(value),
+		input: vec![],
+		chain_id: Some(runtime::EvmChainId::get()),
+	};
+	let sig = key.sign_prehashed(&msg.hash().0);
+	let v = sig.0[64] as u64 + 35 + runtime::EvmChainId::get() * 2;
+	let signature = ethereum::TransactionSignature::new(
+		v,
+		H256::from_slice(&sig.0[0..32]),
+		H256::from_slice(&sig.0[32..64]),
+	)
+	.unwrap();
+	ethereum::TransactionV2::Legacy(ethereum::LegacyTransaction {
+		nonce: msg.nonce,
+		gas_price: msg.gas_price,
+		gas_limit: msg.gas_limit,
+		action: msg.action,
+		value: msg.value,
+		input: msg.input,
+		signature,
+	})
+}
+
+macro_rules! assert_pallet_indices {
+	($($pallet:ident => $index:expr),* $(,)?) => {
+		$(
+			assert_eq!(
+				<Runtime as frame_system::Config>::PalletInfo::index::<runtime::$pallet>(),
+				Some($index),
+				stringify!($pallet),
+			);
+		)*
+	};
+}
+
+// AC2
+#[test]
+fn pallet_indices_are_stable() {
+	assert_pallet_indices!(
+		System => 0,
+		RandomnessCollectiveFlip => 1,
+		Timestamp => 2,
+		Aura => 3,
+		Balances => 4,
+		TransactionPayment => 5,
+		Sudo => 6,
+		Contracts => 7,
+		Utility => 8,
+		Treasury => 9,
+		Council => 10,
+		Ethereum => 11,
+		EVM => 12,
+		InflationManager => 15,
+		Authorship => 20,
+		Session => 21,
+		AuraExt => 22,
+		ParachainStaking => 23,
+		ParachainSystem => 24,
+		ParachainInfo => 25,
+		BlockReward => 26,
+		Scheduler => 27,
+		Preimage => 28,
+		XcmpQueue => 30,
+		PolkadotXcm => 31,
+		CumulusXcm => 32,
+		XTokens => 36,
+		ZenlinkProtocol => 38,
+		Assets => 39,
+		XcAssetConfig => 40,
+		AddressUnification => 41,
+		MessageQueue => 42,
+		Vesting => 50,
+		SafeMode => 51,
+		TxPause => 52,
+		PeaqDid => 100,
+		Transaction => 101,
+		Multisig => 102,
+		PeaqRbac => 103,
+		PeaqStorage => 104,
+	);
+}
+
+// AC3
+#[test]
+fn safe_mode_filters_everything_but_the_whitelist() {
+	new_test_ext().execute_with(|| {
+		let allowed = safe_mode_allowed_calls();
+		let blocked = safe_mode_blocked_calls();
+		for call in allowed.iter().chain(blocked.iter()) {
+			assert!(filter(call), "should pass before safe mode: {call:?}");
+		}
+
+		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+		for call in &allowed {
+			assert!(filter(call), "should pass in safe mode: {call:?}");
+		}
+		for call in &blocked {
+			assert!(!filter(call), "should be blocked in safe mode: {call:?}");
+		}
+
+		assert_ok!(SafeMode::force_exit(RuntimeOrigin::root()));
+		for call in allowed.iter().chain(blocked.iter()) {
+			assert!(filter(call), "should pass after safe mode: {call:?}");
+		}
+	});
+}
+
+// AC3b
+#[test]
+fn base_filter_still_restricts_asset_creation() {
+	new_test_ext().execute_with(|| {
+		let create = |id| {
+			RuntimeCall::Assets(pallet_assets::Call::create {
+				id,
+				admin: MultiAddress::Id(alice()),
+				min_balance: 1,
+			})
+		};
+		assert!(!filter(&create(0)), "native asset id must stay blocked");
+		assert!(filter(&create(1)));
+	});
+}
+
+// AC4
+#[test]
+fn force_enter_and_extend_use_configured_durations() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+		assert_eq!(pallet_safe_mode::EnteredUntil::<Runtime>::get(), Some(1 + ENTER_BLOCKS));
+
+		assert_ok!(SafeMode::force_extend(RuntimeOrigin::root()));
+		assert_eq!(
+			pallet_safe_mode::EnteredUntil::<Runtime>::get(),
+			Some(1 + ENTER_BLOCKS + EXTEND_BLOCKS)
+		);
+
+		assert_ok!(SafeMode::force_extend(RuntimeOrigin::root()));
+		assert_eq!(
+			pallet_safe_mode::EnteredUntil::<Runtime>::get(),
+			Some(1 + ENTER_BLOCKS + 2 * EXTEND_BLOCKS)
+		);
+	});
+}
+
+// AC5
+#[test]
+fn only_root_can_toggle() {
+	new_test_ext().execute_with(|| {
+		let signed = || RuntimeOrigin::signed(alice());
+		let name = call_name("Balances", "transfer_keep_alive");
+
+		assert_noop!(SafeMode::force_enter(signed()), DispatchError::BadOrigin);
+		assert_noop!(TxPause::pause(signed(), name.clone()), DispatchError::BadOrigin);
+
+		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+		assert_ok!(TxPause::pause(RuntimeOrigin::root(), name.clone()));
+
+		assert_noop!(SafeMode::force_extend(signed()), DispatchError::BadOrigin);
+		assert_noop!(SafeMode::force_exit(signed()), DispatchError::BadOrigin);
+		assert_noop!(TxPause::unpause(signed(), name), DispatchError::BadOrigin);
+	});
+
+	new_test_ext().execute_with(|| {
+		assert_noop!(
+			SafeMode::enter(RuntimeOrigin::signed(alice())),
+			pallet_safe_mode::Error::<Runtime>::NotConfigured
+		);
+		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+		assert_noop!(
+			SafeMode::extend(RuntimeOrigin::signed(alice())),
+			pallet_safe_mode::Error::<Runtime>::NotConfigured
+		);
+	});
+}
+
+// AC6
+#[test]
+fn safe_mode_exits_after_entered_until() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+		let until = 1 + ENTER_BLOCKS;
+
+		System::set_block_number(until);
+		SafeMode::on_initialize(until);
+		assert!(SafeMode::is_entered());
+
+		System::set_block_number(until + 1);
+		SafeMode::on_initialize(until + 1);
+		assert!(!SafeMode::is_entered());
+		System::assert_has_event(RuntimeEvent::SafeMode(pallet_safe_mode::Event::Exited {
+			reason: pallet_safe_mode::ExitReason::Timeout,
+		}));
+	});
+}
+
+// AC7
+#[test]
+fn root_and_sudo_keep_working_in_safe_mode() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+
+		assert_ok!(RuntimeCall::Balances(pallet_balances::Call::force_set_balance {
+			who: MultiAddress::Id(charlie()),
+			new_free: 42 << 60,
+		})
+		.dispatch(RuntimeOrigin::root()));
+		assert_eq!(Balances::free_balance(charlie()), 42 << 60);
+
+		// The inner Balances call is not whitelisted; sudo dispatches it as Root.
+		assert_ok!(RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+			call: Box::new(RuntimeCall::Balances(pallet_balances::Call::force_set_balance {
+				who: MultiAddress::Id(bob()),
+				new_free: 7 << 60,
+			})),
+		})
+		.dispatch(RuntimeOrigin::signed(alice())));
+		System::assert_has_event(RuntimeEvent::Sudo(pallet_sudo::Event::Sudid {
+			sudo_result: Ok(()),
+		}));
+		assert_eq!(Balances::free_balance(bob()), 7 << 60);
+	});
+}
+
+// AC8
+#[test]
+fn tx_pause_stops_only_paused_calls() {
+	new_test_ext().execute_with(|| {
+		for (pallet, call) in EVM_CALL_NAMES {
+			assert_ok!(TxPause::pause(RuntimeOrigin::root(), call_name(pallet, call)));
+		}
+		for call in evm_calls() {
+			assert!(!filter(&call), "should be paused: {call:?}");
+		}
+		assert!(filter(&transfer_keep_alive(bob())));
+
+		assert_noop!(
+			TxPause::pause(RuntimeOrigin::root(), call_name("Sudo", "sudo")),
+			pallet_tx_pause::Error::<Runtime>::Unpausable
+		);
+	});
+}
+
+// AC8: every whitelisted pallet is unpausable; names come from the runtime so a rename or typo
+// in the byte-string whitelist fails here.
+#[test]
+fn whitelisted_pallets_cannot_be_paused() {
+	new_test_ext().execute_with(|| {
+		macro_rules! pallet_name {
+			($pallet:ident) => {
+				<Runtime as frame_system::Config>::PalletInfo::name::<runtime::$pallet>().unwrap()
+			};
+		}
+		for pallet in [
+			pallet_name!(System),
+			pallet_name!(Timestamp),
+			pallet_name!(ParachainSystem),
+			pallet_name!(Sudo),
+			pallet_name!(Multisig),
+			pallet_name!(SafeMode),
+			pallet_name!(TxPause),
+		] {
+			assert_noop!(
+				TxPause::pause(RuntimeOrigin::root(), call_name(pallet, "any_call")),
+				pallet_tx_pause::Error::<Runtime>::Unpausable
+			);
+		}
+	});
+}
+
+// AC9
+#[test]
+fn safe_mode_pauses_every_message_queue() {
+	new_test_ext().execute_with(|| {
+		type Query = <Runtime as pallet_message_queue::Config>::QueuePausedQuery;
+		let origins = [
+			AggregateMessageOrigin::Here,
+			AggregateMessageOrigin::Parent,
+			AggregateMessageOrigin::Sibling(ParaId::from(2000)),
+		];
+		for origin in &origins {
+			assert!(!Query::is_paused(origin), "{origin:?}");
+		}
+
+		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+		for origin in &origins {
+			assert!(Query::is_paused(origin), "{origin:?}");
+		}
+
+		assert_ok!(SafeMode::force_exit(RuntimeOrigin::root()));
+		for origin in &origins {
+			assert!(!Query::is_paused(origin), "{origin:?}");
+		}
+	});
+}
+
+// AC10
+#[test]
+fn multisig_cannot_bypass_safe_mode() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+
+		let wrap = |call| {
+			RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+				other_signatories: vec![bob()],
+				call: Box::new(call),
+			})
+		};
+
+		let err = wrap(transfer_keep_alive(bob()))
+			.dispatch(RuntimeOrigin::signed(charlie()))
+			.unwrap_err();
+		assert_eq!(err.error, frame_system::Error::<Runtime>::CallFiltered.into());
+
+		let err = wrap(RuntimeCall::Sudo(pallet_sudo::Call::sudo { call: Box::new(remark()) }))
+			.dispatch(RuntimeOrigin::signed(charlie()))
+			.unwrap_err();
+		assert_eq!(err.error, pallet_sudo::Error::<Runtime>::RequireSudo.into());
+	});
+}
+
+// AC13
+#[test]
+fn toggles_emit_events() {
+	new_test_ext().execute_with(|| {
+		let until = 1 + ENTER_BLOCKS;
+		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+		System::assert_has_event(RuntimeEvent::SafeMode(pallet_safe_mode::Event::Entered {
+			until,
+		}));
+
+		assert_ok!(SafeMode::force_extend(RuntimeOrigin::root()));
+		System::assert_has_event(RuntimeEvent::SafeMode(pallet_safe_mode::Event::Extended {
+			until: until + EXTEND_BLOCKS,
+		}));
+
+		assert_ok!(SafeMode::force_exit(RuntimeOrigin::root()));
+		System::assert_has_event(RuntimeEvent::SafeMode(pallet_safe_mode::Event::Exited {
+			reason: pallet_safe_mode::ExitReason::Force,
+		}));
+
+		let name = call_name("EVM", "call");
+		assert_ok!(TxPause::pause(RuntimeOrigin::root(), name.clone()));
+		System::assert_has_event(RuntimeEvent::TxPause(pallet_tx_pause::Event::CallPaused {
+			full_name: name.clone(),
+		}));
+		assert_ok!(TxPause::unpause(RuntimeOrigin::root(), name.clone()));
+		System::assert_has_event(RuntimeEvent::TxPause(pallet_tx_pause::Event::CallUnpaused {
+			full_name: name,
+		}));
+	});
+}
+
+// AC15
+#[test]
+fn ethereum_transact_is_filtered_at_dispatch() {
+	new_test_ext().execute_with(|| {
+		let key = eth_key();
+		let source = eth_address(&key);
+		let target = H160::repeat_byte(0x22);
+		let source_account =
+			<Runtime as pallet_evm::Config>::AddressMapping::into_account_id(source);
+		let target_account =
+			<Runtime as pallet_evm::Config>::AddressMapping::into_account_id(target);
+		assert_ok!(Balances::force_set_balance(
+			RuntimeOrigin::root(),
+			MultiAddress::Id(source_account),
+			1 << 100,
+		));
+		pallet_evm::AccountCodes::<Runtime>::insert(target, vec![0x00]);
+		pallet_evm::AccountStorages::<Runtime>::insert(target, H256::zero(), H256::repeat_byte(1));
+		let target_balance = Balances::free_balance(&target_account);
+
+		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+
+		let xt =
+			UncheckedExtrinsic::new_bare(RuntimeCall::Ethereum(pallet_ethereum::Call::transact {
+				transaction: signed_legacy_tx(&key, target, 1_000),
+			}));
+		let outcome = Executive::apply_extrinsic(xt).expect("tx should be valid");
+		assert_eq!(outcome, Err(frame_system::Error::<Runtime>::CallFiltered.into()));
+
+		assert_eq!(Balances::free_balance(&target_account), target_balance);
+		assert_eq!(
+			pallet_evm::AccountStorages::<Runtime>::get(target, H256::zero()),
+			H256::repeat_byte(1)
+		);
+	});
+}
+
+// AC16
+#[test]
+fn wrong_state_calls_change_nothing() {
+	new_test_ext().execute_with(|| {
+		assert_noop!(
+			SafeMode::force_exit(RuntimeOrigin::root()),
+			pallet_safe_mode::Error::<Runtime>::Exited
+		);
+		assert_noop!(
+			SafeMode::force_extend(RuntimeOrigin::root()),
+			pallet_safe_mode::Error::<Runtime>::Exited
+		);
+
+		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+		assert_noop!(
+			SafeMode::force_enter(RuntimeOrigin::root()),
+			pallet_safe_mode::Error::<Runtime>::Entered
+		);
+
+		let name = call_name("EVM", "call");
+		assert_noop!(
+			TxPause::unpause(RuntimeOrigin::root(), name.clone()),
+			pallet_tx_pause::Error::<Runtime>::IsUnpaused
+		);
+		assert_ok!(TxPause::pause(RuntimeOrigin::root(), name.clone()));
+		assert_noop!(
+			TxPause::pause(RuntimeOrigin::root(), name),
+			pallet_tx_pause::Error::<Runtime>::IsPaused
+		);
+	});
+}

@@ -33,6 +33,8 @@ pallet-aura = { workspace = true, default-features = false }
 pallet-balances = { workspace = true, default-features = false, features = ["insecure_zero_ed"] }
 pallet-insecure-randomness-collective-flip = { workspace = true, default-features = false }
 pallet-sudo = { workspace = true, default-features = false }
+pallet-safe-mode = { workspace = true, default-features = false }
+pallet-tx-pause = { workspace = true, default-features = false }
 pallet-timestamp = { workspace = true, default-features = false }
 pallet-transaction-payment = { workspace = true, default-features = false }
 pallet-transaction-payment-rpc-runtime-api = { workspace = true, default-features = false }
@@ -152,6 +154,8 @@ runtime-benchmarks = [
 	"pallet-balances/runtime-benchmarks",
 	"pallet-timestamp/runtime-benchmarks",
 	"pallet-multisig/runtime-benchmarks",
+	"pallet-safe-mode/runtime-benchmarks",
+	"pallet-tx-pause/runtime-benchmarks",
 	"sp-runtime/runtime-benchmarks",
 	"pallet-contracts/runtime-benchmarks",
 	"parachain-staking/runtime-benchmarks",
@@ -189,6 +193,8 @@ std = [
 	"pallet-balances/std",
 	"pallet-insecure-randomness-collective-flip/std",
 	"pallet-sudo/std",
+	"pallet-safe-mode/std",
+	"pallet-tx-pause/std",
 	"pallet-timestamp/std",
 	"pallet-transaction-payment-rpc-runtime-api/std",
 	"pallet-transaction-payment/std",
@@ -327,6 +333,8 @@ try-runtime = [
 	"pallet-balances/try-runtime",
 	"pallet-insecure-randomness-collective-flip/try-runtime",
 	"pallet-sudo/try-runtime",
+	"pallet-safe-mode/try-runtime",
+	"pallet-tx-pause/try-runtime",
 	"pallet-timestamp/try-runtime",
 	"pallet-evm/try-runtime",
 	"pallet-transaction-payment/try-runtime",
