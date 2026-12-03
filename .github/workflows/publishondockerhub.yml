@@ -6,6 +6,13 @@ on:
     tags:
       - 'peaq-dev-v*' # For the peaq-dev's env in the parchain-launch usage
       - 'peaq-v*'
+
+# Only GitHub-created and verified-creator actions are allowed in this org.
+# Everything else runs as plain shell steps. Third-party actions are pinned
+# to full commit SHAs.
+permissions:
+  contents: read
+
 jobs:
 
   push_to_registry:
@@ -13,96 +20,181 @@ jobs:
     name: Build and Push Peaq Docker Image to Docker Hub
     runs-on: ubuntu-24.04
     steps:
-      - name: "Free Disk Space (insightsengineering/disk-space-reclaimer)"
-        uses: insightsengineering/disk-space-reclaimer@v1.1.0
+      # Same clean-up as insightsengineering/disk-space-reclaimer@v1.1.0 with its
+      # default inputs, minus its apt mirror switch (gem install apt-spy2), which
+      # package removal does not need.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          for pkg in '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' \
+                     azure-cli google-cloud-sdk google-chrome-stable firefox \
+                     powershell mono-devel libgl1-mesa-dri; do
+            sudo apt-get remove -y -qq "$pkg" > /dev/null 2>&1 || echo "skip: $pkg"
+          done
+          sudo apt-get autoremove -y -qq > /dev/null 2>&1 || true
+          sudo apt-get clean || true
+          sudo docker image prune --all --force || true
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile || true
+          df -h /
+
       - name: Check out the repo
-        uses: actions/checkout@v3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Log in to Docker Hub
-        uses: docker/login-action@f054a8b539a109f9f41c372932f1ae047eff08c9
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_TOKEN }}
 
+      # Image tags: <branch> on dev pushes; <tag> and latest on tag pushes.
       - name: Extract metadata (tags, labels) for Docker
         id: meta
-        uses: docker/metadata-action@98669ae865ea3cffbcbaa878cf57c20bbf1c6c38
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ secrets.DOCKER_REG_PARACHAIN}}
+          images: ${{ secrets.DOCKER_REG_PARACHAIN }}
           tags: |
             type=ref,event=branch
             type=ref,event=pr
             type=ref,event=tag
 
+      # provenance/sbom off keeps the pushed image a single-platform manifest,
+      # the same as build-push-action v3 produced.
+      # DOCKER_BUILD_RECORD_UPLOAD=false: no build-record artifact (v3 had none).
       - name: Build and push
-        uses: docker/build-push-action@v3
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
         with:
           context: .
           file: scripts/Dockerfile
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+          sbom: false
 
+  # Runs for dev pushes only. The old workflow also listed tag pushes, but on
+  # every tag push its "Extract Tag" step failed (exit 127) because the tags
+  # output has two lines (<tag> and latest), so deploy and autotest never ran
+  # for tags. Keeping it dev-only keeps that behaviour and stops a dev push and
+  # a tag push from redeploying the shared autotest host at the same time.
   deploy:
     name: Deploy
     runs-on: ubuntu-24.04
     needs: push_to_registry
+    if: github.ref == 'refs/heads/dev'
+    timeout-minutes: 20
+    permissions: {}
     steps:
-      - name: Extract metadata (tags, labels) for Docker
-        id: meta
-        uses: docker/metadata-action@98669ae865ea3cffbcbaa878cf57c20bbf1c6c38
-        with:
-          images: ${{ secrets.DOCKER_REG_PARACHAIN}}
-          tags: |
-            type=ref,event=branch
-            type=ref,event=pr
-            type=ref,event=tag
-      - name: Extract Tag
-        id: image-version
+      # Replaces appleboy/ssh-action@v1.0.0 (drone-ssh 1.7.0). Same remote
+      # commands; like that action, a failing command does not stop the script
+      # and the step result is the exit code of the last command.
+      # Optional secret AUTOTEST_KNOWN_HOSTS (output of
+      # `ssh-keyscan -p <port> <host>`) turns on host key checking; without it
+      # any host key is accepted, which is what appleboy/ssh-action did.
+      - name: Deploy image to the autotest host
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY_AUTOTEST }}
+          SSH_HOST: ${{ secrets.AUTOTEST_HOST }}
+          SSH_USER: ${{ secrets.AUTOTEST_USERNAME }}
+          SSH_PORT: ${{ secrets.AUTOTEST_SSH_PORT }}
+          KNOWN_HOSTS: ${{ secrets.AUTOTEST_KNOWN_HOSTS }}
+          IMAGE: ${{ secrets.DOCKER_REG_PARACHAIN }}
         run: |
-          input_string=${{ steps.meta.outputs.tags}}
-          tag=$(echo "$input_string" | cut -d ':' -f 2)
-          echo "Extracted Tag: $tag"
-          echo "::set-output name=tag::$tag"
+          # Same image tag the build job pushed (metadata-action sanitising).
+          TAG="$(printf '%s' "$GITHUB_REF_NAME" | sed 's/[^a-zA-Z0-9._-]/-/g')"
+          echo "Deploying image tag: $TAG"
 
-      - name: executing remote ssh commands using ssh key
-        uses: appleboy/ssh-action@v1.0.0
-        with:
-          host: ${{ secrets.AUTOTEST_HOST }}
-          username: ${{ secrets.AUTOTEST_USERNAME }}
-          key: ${{ secrets.SSH_KEY_AUTOTEST }}
-          port: ${{ secrets.AUTOTEST_SSH_PORT }}
-          script: |
-            cd /home/jay/parachain-launch/yoyo/
-             sudo docker rmi ${{ secrets.DOCKER_REG_PARACHAIN}}:${{ steps.image-version.outputs.tag }}
-            sudo docker pull ${{ secrets.DOCKER_REG_PARACHAIN}}:${{ steps.image-version.outputs.tag }}
-            sudo peaqnode_latest=${{ steps.image-version.outputs.tag }} docker compose pull
-            sudo peaqnode_latest=${{ steps.image-version.outputs.tag }} docker compose down -v
-            sudo peaqnode_latest=${{ steps.image-version.outputs.tag }} docker compose up -d --build --remove-orphans
+          # Accept the same host forms drone-ssh did: surrounding whitespace,
+          # and "host:port" in the host secret (that port wins).
+          SSH_HOST="$(printf '%s' "$SSH_HOST" | tr -d '[:space:]')"
+          SSH_PORT="$(printf '%s' "$SSH_PORT" | tr -d '[:space:]')"
+          if [[ "$SSH_HOST" == *,* ]]; then
+            echo "::error::AUTOTEST_HOST lists several hosts; this step deploys to one"
+            exit 1
+          fi
+          if [[ "$SSH_HOST" =~ ^([^:]+):([0-9]+)$ ]]; then
+            SSH_HOST="${BASH_REMATCH[1]}"
+            SSH_PORT="${BASH_REMATCH[2]}"
+          fi
+
+          install -m 700 -d ~/.ssh
+          trap 'rm -f ~/.ssh/autotest_key' EXIT
+          # Strip CRLF and leading blank lines, which drone-ssh tolerated and
+          # OpenSSH does not.
+          (umask 077; printf '%s\n' "$SSH_KEY" | tr -d '\r' | sed '/./,$!d' > ~/.ssh/autotest_key)
+          if ! ssh-keygen -y -P '' -f ~/.ssh/autotest_key > /dev/null; then
+            echo "::error::SSH_KEY_AUTOTEST is not a usable unencrypted private key"
+            exit 1
+          fi
+          if [ -n "$KNOWN_HOSTS" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+            HOST_KEY_CHECK=yes
+          else
+            echo "::warning::AUTOTEST_KNOWN_HOSTS is not set, the autotest host key is not verified"
+            HOST_KEY_CHECK=no
+          fi
+
+          # The remote script is wrapped in { } so bash reads all of it before
+          # running anything: a command that reads stdin cannot swallow the rest.
+          ssh -i ~/.ssh/autotest_key -p "${SSH_PORT:-22}" \
+            -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 \
+            -o StrictHostKeyChecking="$HOST_KEY_CHECK" \
+            "$SSH_USER@$SSH_HOST" \
+            "IMAGE=$(printf '%q' "$IMAGE") TAG=$(printf '%q' "$TAG") bash -s" <<'REMOTE'
+          {
+          cd /home/jay/parachain-launch/yoyo/
+          sudo docker rmi "$IMAGE:$TAG"
+          sudo docker pull "$IMAGE:$TAG"
+          sudo peaqnode_latest="$TAG" docker compose pull
+          sudo peaqnode_latest="$TAG" docker compose down -v
+          sudo peaqnode_latest="$TAG" docker compose up -d --build --remove-orphans
+          }
+          REMOTE
+
   test:
     name: Run Autotest
     runs-on: ubuntu-24.04
     needs: deploy
+    permissions: {}
     steps:
       - name: Wait for Block Generation
-        uses: jakejarvis/wait-action@master
-        with:
-          time: '180s'
+        run: sleep 180
+
+      # Replaces convictional/trigger-workflow-and-wait@v1.6.1: start main.yml
+      # in peaq-network-qa on Parachain-Connection, wait for it, fail if it fails.
       - name: Run Test
-        uses: convictional/trigger-workflow-and-wait@v1.6.1
-        with:
-          owner: peaqnetwork
-          repo: peaq-network-qa
-          github_token: ${{ secrets.TOKEN_FOR_AUTOTEST }}
-          workflow_file_name: main.yml
-          ref: Parachain-Connection
-          trigger_workflow: true
-          wait_workflow: true
-      # - name: Checkout code from specific branch
-      #   uses: actions/checkout@v2
-      #   with:
-      #     repository: peaqnetwork/peaq-network-qa
-      #     token: ${{ secrets.TOKEN_FOR_AUTOTEST }}
-      #     ref:  test/1205859619866294_add-test-stage-in-peaqnode-deployment
-      # - name: Run AutoTest
-      #   uses: https://github.com/peaqnetwork/peaq-network-qa/blob/test/1205859619866294_add-test-stage-in-peaqnode-deployment/.github/workflows/RunTest.yml
+        env:
+          GH_TOKEN: ${{ secrets.TOKEN_FOR_AUTOTEST }}
+          QA_REPO: peaqnetwork/peaq-network-qa
+          QA_WORKFLOW: main.yml
+          QA_REF: Parachain-Connection
+        run: |
+          since="$(date -u -d '30 seconds ago' +%Y-%m-%dT%H:%M:%SZ)"
+          if ! out="$(gh workflow run "$QA_WORKFLOW" --repo "$QA_REPO" --ref "$QA_REF" 2>&1)"; then
+            echo "$out"
+            echo "::error::Could not start $QA_WORKFLOW in $QA_REPO"
+            exit 1
+          fi
+          echo "$out"
+          run_id="$(grep -oE '/actions/runs/[0-9]+' <<< "$out" | grep -oE '[0-9]+$' | head -n1 || true)"
+
+          # Older gh versions do not print the run URL: look the run up instead.
+          for _ in $(seq 1 30); do
+            [ -n "$run_id" ] && break
+            sleep 10
+            run_id="$(gh run list --repo "$QA_REPO" --workflow "$QA_WORKFLOW" \
+              --branch "$QA_REF" --event workflow_dispatch --created ">=$since" \
+              --limit 1 --json databaseId --jq '.[0].databaseId // empty' || true)"
+          done
+          if [ -z "$run_id" ]; then
+            echo "::error::Could not find the $QA_WORKFLOW run started in $QA_REPO"
+            exit 1
+          fi
+
+          echo "QA run: https://github.com/$QA_REPO/actions/runs/$run_id"
+          gh run watch "$run_id" --repo "$QA_REPO" --interval 30 --exit-status
