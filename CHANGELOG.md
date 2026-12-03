@@ -2,4 +2,4 @@
 
 ## Unreleased
 
-- Safe mode and tx pause for peaq-dev: see [docs/changelogs/safe-mode.md](docs/changelogs/safe-mode.md).
+- Safe mode and tx pause for peaq-dev and peaq: see [docs/changelogs/safe-mode.md](docs/changelogs/safe-mode.md).

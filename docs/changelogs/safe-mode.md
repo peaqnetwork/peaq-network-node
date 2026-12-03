@@ -27,3 +27,9 @@
   new storage `SafeMode.EnteredUntil` / `SafeMode.Deposits` /
   `TxPause.PausedCalls` / `SafeModePauseList.Members` /
   `SafeModePauseList.Prime`, new `RuntimeHoldReason::SafeMode` variant.
+
+## peaq (spec_version 116)
+
+- Same change as peaq-dev above, applied to the peaq runtime: `SafeMode`
+  (index 51), `TxPause` (index 52), the same whitelist, durations, origins
+  and XCM hold.
