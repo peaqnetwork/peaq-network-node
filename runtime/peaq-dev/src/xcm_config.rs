@@ -627,12 +627,21 @@ impl pallet_message_queue::Config for Runtime {
 	// The XCMP queue pallet is only ever able to handle the `Sibling(ParaId)` origin:
 	type QueueChangeHandler = NarrowOriginToSibling<XcmpQueue>;
 	// NarrowOriginToSibling calls XcmpQueue's is_paused if Origin is sibling. Allows all other
-	// origins
-	type QueuePausedQuery = NarrowOriginToSibling<XcmpQueue>;
+	// origins. SafeModeXcmPause holds every queue while safe mode is on.
+	type QueuePausedQuery = (NarrowOriginToSibling<XcmpQueue>, SafeModeXcmPause);
 	type WeightInfo = ();
 	type ServiceWeight = MessageQueueServiceWeight;
 
 	type IdleMaxServiceWeight = MessageQueueServiceWeight;
+}
+
+/// Pauses every inbound XCM queue (relay, siblings, here) while safe mode is on. Messages stay
+/// queued and are processed after safe mode ends.
+pub struct SafeModeXcmPause;
+impl frame_support::traits::QueuePausedQuery<AggregateMessageOrigin> for SafeModeXcmPause {
+	fn is_paused(_origin: &AggregateMessageOrigin) -> bool {
+		crate::SafeMode::is_entered()
+	}
 }
 
 #[cfg(test)]

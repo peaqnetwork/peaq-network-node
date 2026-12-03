@@ -12,7 +12,7 @@ use cumulus_pallet_parachain_system::RelayNumberMonotonicallyIncreases;
 use fp_rpc::TransactionStatus;
 use frame_system::{
 	limits::{BlockLength, BlockWeights},
-	EnsureRoot, EnsureSigned, EnsureWithSuccess,
+	EnsureRoot, EnsureRootWithSuccess, EnsureSigned, EnsureWithSuccess,
 };
 
 use address_unification::{CallKillEVMLinkAccount, EVMAddressMapping};
@@ -184,7 +184,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   `spec_version`, and `authoring_version` are the same between Wasm and native.
 	// This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
 	//   the compatible custom types.
-	spec_version: 111,
+	spec_version: 112,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 2,
@@ -319,7 +319,10 @@ impl frame_system::Config for Runtime {
 	type Nonce = Nonce;
 	type Block = Block;
 	/// The basic call filter to use in dispatchable.
-	type BaseCallFilter = BaseFilter;
+	type BaseCallFilter = frame_support::traits::InsideBoth<
+		BaseFilter,
+		frame_support::traits::InsideBoth<SafeMode, TxPause>,
+	>;
 	/// Block & extrinsics weights: base values and limits.
 	type BlockWeights = RuntimeBlockWeights;
 	/// The maximum length of a block (in bytes).
@@ -1169,6 +1172,8 @@ construct_runtime!(
 		MessageQueue: pallet_message_queue::{Pallet, Call, Storage, Event<T>} = 42,
 
 		Vesting: pallet_vesting = 50,
+		SafeMode: pallet_safe_mode = 51,
+		TxPause: pallet_tx_pause = 52,
 
 		// Include the custom pallets
 		PeaqDid: peaq_pallet_did::{Pallet, Call, Storage, Event<T>} = 100,
@@ -2278,6 +2283,68 @@ impl pallet_multisig::Config for Runtime {
 	type MaxSignatories = MaxSignatories;
 	type WeightInfo = ();
 	type BlockNumberProvider = System;
+}
+
+/// Calls that stay available while safe mode is on: block production, runtime upgrade and the
+/// sudo multisig. Root calls skip the filter anyway.
+pub struct SafeModeWhitelistedCalls;
+impl Contains<RuntimeCall> for SafeModeWhitelistedCalls {
+	fn contains(call: &RuntimeCall) -> bool {
+		matches!(
+			call,
+			RuntimeCall::System(_) |
+				RuntimeCall::Timestamp(_) |
+				RuntimeCall::ParachainSystem(_) |
+				RuntimeCall::Sudo(_) |
+				RuntimeCall::Multisig(_) |
+				RuntimeCall::TxPause(_)
+		)
+	}
+}
+
+/// Pallets whose calls `TxPause` must never pause; same set as the safe mode whitelist.
+pub struct TxPauseWhitelistedCalls;
+impl Contains<pallet_tx_pause::RuntimeCallNameOf<Runtime>> for TxPauseWhitelistedCalls {
+	fn contains(full_name: &pallet_tx_pause::RuntimeCallNameOf<Runtime>) -> bool {
+		matches!(
+			full_name.0.as_slice(),
+			b"System" | b"Timestamp" | b"ParachainSystem" | b"Sudo" | b"Multisig" | b"SafeMode"
+		)
+	}
+}
+
+parameter_types! {
+	pub const SafeModeEnterDuration: BlockNumber = 3 * DAYS;
+	pub const SafeModeExtendDuration: BlockNumber = DAYS;
+}
+
+impl pallet_safe_mode::Config for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type Currency = Balances;
+	type RuntimeHoldReason = RuntimeHoldReason;
+	type WhitelistedCalls = SafeModeWhitelistedCalls;
+	// Only used by the permissionless `enter` / `extend`, which are disabled (no deposit).
+	type EnterDuration = SafeModeEnterDuration;
+	type EnterDepositAmount = ();
+	type ExtendDuration = SafeModeExtendDuration;
+	type ExtendDepositAmount = ();
+	type ForceEnterOrigin = EnsureRootWithSuccess<AccountId, SafeModeEnterDuration>;
+	type ForceExtendOrigin = EnsureRootWithSuccess<AccountId, SafeModeExtendDuration>;
+	type ForceExitOrigin = EnsureRoot<AccountId>;
+	type ForceDepositOrigin = EnsureRoot<AccountId>;
+	type ReleaseDelay = ();
+	type Notify = ();
+	type WeightInfo = pallet_safe_mode::weights::SubstrateWeight<Runtime>;
+}
+
+impl pallet_tx_pause::Config for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type RuntimeCall = RuntimeCall;
+	type PauseOrigin = EnsureRoot<AccountId>;
+	type UnpauseOrigin = EnsureRoot<AccountId>;
+	type WhitelistedCalls = TxPauseWhitelistedCalls;
+	type MaxNameLen = ConstU32<256>;
+	type WeightInfo = pallet_tx_pause::weights::SubstrateWeight<Runtime>;
 }
 
 cumulus_pallet_parachain_system::register_validate_block! {
