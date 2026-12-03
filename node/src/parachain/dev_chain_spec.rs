@@ -130,6 +130,8 @@ fn configure_genesis(
 			_phantom: Default::default(),
 		},
 		vesting: Default::default(),
+		safe_mode: Default::default(),
+		tx_pause: Default::default(),
 		aura: Default::default(),
 		sudo: SudoConfig {
 			// Assign network admin rights.
