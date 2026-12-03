@@ -12562,6 +12562,7 @@ dependencies = [
  "pallet-assets",
  "pallet-block-reward",
  "pallet-evm",
+ "pallet-safe-mode",
  "pallet-transaction-payment",
  "parity-scale-codec",
  "peaq-primitives-xcm",

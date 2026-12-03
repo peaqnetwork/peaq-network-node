@@ -8,19 +8,18 @@ use frame_support::{
 };
 use pallet_evm::AddressMapping;
 use peaq_dev_runtime::{
-	self as runtime, AccountId, Executive, Runtime, RuntimeCall, RuntimeEvent, RuntimeOrigin,
-	SafeMode, System, TxPause, UncheckedExtrinsic,
+	self as runtime, AccountId, Balances, Executive, Runtime, RuntimeCall, RuntimeEvent,
+	RuntimeOrigin, SafeMode, System, TxPause, UncheckedExtrinsic,
 };
-use peaq_primitives_xcm::Balance;
 use sp_core::{ecdsa, Pair, H160, H256, U256};
 use sp_runtime::{
 	traits::{Dispatchable, Keccak256},
 	BuildStorage, DispatchError, MultiAddress,
 };
 
+// Spec D2 values, written out on purpose so a config change has to update the spec too.
 const ENTER_BLOCKS: u32 = 43_200;
 const EXTEND_BLOCKS: u32 = 14_400;
-const EVM_CHAIN_ID: u64 = 9990;
 
 fn alice() -> AccountId {
 	AccountId::from([1u8; 32])
@@ -139,12 +138,8 @@ fn safe_mode_allowed_calls() -> Vec<RuntimeCall> {
 
 /// Calls that safe mode must stop.
 fn safe_mode_blocked_calls() -> Vec<RuntimeCall> {
-	let evm = evm_calls();
-	vec![
+	let mut calls = vec![
 		transfer_keep_alive(bob()),
-		evm[0].clone(),
-		evm[1].clone(),
-		evm[4].clone(),
 		RuntimeCall::Council(pallet_collective::Call::propose {
 			threshold: 1,
 			proposal: Box::new(remark()),
@@ -165,7 +160,9 @@ fn safe_mode_blocked_calls() -> Vec<RuntimeCall> {
 			storage_deposit_limit: None,
 			data: vec![],
 		}),
-	]
+	];
+	calls.extend(evm_calls());
+	calls
 }
 
 fn eth_key() -> ecdsa::Pair {
@@ -187,10 +184,10 @@ fn signed_legacy_tx(key: &ecdsa::Pair, to: H160, value: u128) -> pallet_ethereum
 		action: ethereum::TransactionAction::Call(to),
 		value: U256::from(value),
 		input: vec![],
-		chain_id: Some(EVM_CHAIN_ID),
+		chain_id: Some(runtime::EvmChainId::get()),
 	};
 	let sig = key.sign_prehashed(&msg.hash().0);
-	let v = sig.0[64] as u64 + 35 + EVM_CHAIN_ID * 2;
+	let v = sig.0[64] as u64 + 35 + runtime::EvmChainId::get() * 2;
 	let signature = ethereum::TransactionSignature::new(
 		v,
 		H256::from_slice(&sig.0[0..32]),
@@ -206,10 +203,6 @@ fn signed_legacy_tx(key: &ecdsa::Pair, to: H160, value: u128) -> pallet_ethereum
 		input: msg.input,
 		signature,
 	})
-}
-
-fn has_event(event: RuntimeEvent) -> bool {
-	System::events().iter().any(|r| r.event == event)
 }
 
 macro_rules! assert_pallet_indices {
@@ -380,9 +373,9 @@ fn safe_mode_exits_after_entered_until() {
 		System::set_block_number(until + 1);
 		SafeMode::on_initialize(until + 1);
 		assert!(!SafeMode::is_entered());
-		assert!(has_event(RuntimeEvent::SafeMode(pallet_safe_mode::Event::Exited {
+		System::assert_has_event(RuntimeEvent::SafeMode(pallet_safe_mode::Event::Exited {
 			reason: pallet_safe_mode::ExitReason::Timeout,
-		})));
+		}));
 	});
 }
 
@@ -397,7 +390,7 @@ fn root_and_sudo_keep_working_in_safe_mode() {
 			new_free: 42 << 60,
 		})
 		.dispatch(RuntimeOrigin::root()));
-		assert_eq!(pallet_balances::Pallet::<Runtime>::free_balance(charlie()), 42 << 60);
+		assert_eq!(Balances::free_balance(charlie()), 42 << 60);
 
 		// The inner Balances call is not whitelisted; sudo dispatches it as Root.
 		assert_ok!(RuntimeCall::Sudo(pallet_sudo::Call::sudo {
@@ -407,8 +400,10 @@ fn root_and_sudo_keep_working_in_safe_mode() {
 			})),
 		})
 		.dispatch(RuntimeOrigin::signed(alice())));
-		assert!(has_event(RuntimeEvent::Sudo(pallet_sudo::Event::Sudid { sudo_result: Ok(()) })));
-		assert_eq!(pallet_balances::Pallet::<Runtime>::free_balance(bob()), 7 << 60);
+		System::assert_has_event(RuntimeEvent::Sudo(pallet_sudo::Event::Sudid {
+			sudo_result: Ok(()),
+		}));
+		assert_eq!(Balances::free_balance(bob()), 7 << 60);
 	});
 }
 
@@ -515,27 +510,29 @@ fn toggles_emit_events() {
 	new_test_ext().execute_with(|| {
 		let until = 1 + ENTER_BLOCKS;
 		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
-		assert!(has_event(RuntimeEvent::SafeMode(pallet_safe_mode::Event::Entered { until })));
+		System::assert_has_event(RuntimeEvent::SafeMode(pallet_safe_mode::Event::Entered {
+			until,
+		}));
 
 		assert_ok!(SafeMode::force_extend(RuntimeOrigin::root()));
-		assert!(has_event(RuntimeEvent::SafeMode(pallet_safe_mode::Event::Extended {
+		System::assert_has_event(RuntimeEvent::SafeMode(pallet_safe_mode::Event::Extended {
 			until: until + EXTEND_BLOCKS,
-		})));
+		}));
 
 		assert_ok!(SafeMode::force_exit(RuntimeOrigin::root()));
-		assert!(has_event(RuntimeEvent::SafeMode(pallet_safe_mode::Event::Exited {
+		System::assert_has_event(RuntimeEvent::SafeMode(pallet_safe_mode::Event::Exited {
 			reason: pallet_safe_mode::ExitReason::Force,
-		})));
+		}));
 
 		let name = call_name("EVM", "call");
 		assert_ok!(TxPause::pause(RuntimeOrigin::root(), name.clone()));
-		assert!(has_event(RuntimeEvent::TxPause(pallet_tx_pause::Event::CallPaused {
+		System::assert_has_event(RuntimeEvent::TxPause(pallet_tx_pause::Event::CallPaused {
 			full_name: name.clone(),
-		})));
+		}));
 		assert_ok!(TxPause::unpause(RuntimeOrigin::root(), name.clone()));
-		assert!(has_event(RuntimeEvent::TxPause(pallet_tx_pause::Event::CallUnpaused {
+		System::assert_has_event(RuntimeEvent::TxPause(pallet_tx_pause::Event::CallUnpaused {
 			full_name: name,
-		})));
+		}));
 	});
 }
 
@@ -550,15 +547,14 @@ fn ethereum_transact_is_filtered_at_dispatch() {
 			<Runtime as pallet_evm::Config>::AddressMapping::into_account_id(source);
 		let target_account =
 			<Runtime as pallet_evm::Config>::AddressMapping::into_account_id(target);
-		assert_ok!(pallet_balances::Pallet::<Runtime>::force_set_balance(
+		assert_ok!(Balances::force_set_balance(
 			RuntimeOrigin::root(),
 			MultiAddress::Id(source_account),
 			1 << 100,
 		));
 		pallet_evm::AccountCodes::<Runtime>::insert(target, vec![0x00]);
 		pallet_evm::AccountStorages::<Runtime>::insert(target, H256::zero(), H256::repeat_byte(1));
-		let target_balance: Balance =
-			pallet_balances::Pallet::<Runtime>::free_balance(&target_account);
+		let target_balance = Balances::free_balance(&target_account);
 
 		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
 
@@ -569,10 +565,7 @@ fn ethereum_transact_is_filtered_at_dispatch() {
 		let outcome = Executive::apply_extrinsic(xt).expect("tx should be valid");
 		assert_eq!(outcome, Err(frame_system::Error::<Runtime>::CallFiltered.into()));
 
-		assert_eq!(
-			pallet_balances::Pallet::<Runtime>::free_balance(&target_account),
-			target_balance
-		);
+		assert_eq!(Balances::free_balance(&target_account), target_balance);
 		assert_eq!(
 			pallet_evm::AccountStorages::<Runtime>::get(target, H256::zero()),
 			H256::repeat_byte(1)

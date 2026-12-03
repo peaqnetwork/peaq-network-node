@@ -2285,31 +2285,25 @@ impl pallet_multisig::Config for Runtime {
 	type BlockNumberProvider = System;
 }
 
-/// Calls that stay available while safe mode is on: block production, runtime upgrade and the
-/// sudo multisig. Root calls skip the filter anyway.
+/// Pallets whose calls stay available while safe mode is on and that `TxPause` can never pause:
+/// block production, runtime upgrade and the sudo multisig. Root calls skip the filter anyway.
+pub const SAFE_MODE_WHITELISTED_PALLETS: &[&str] =
+	&["System", "Timestamp", "ParachainSystem", "Sudo", "Multisig", "SafeMode", "TxPause"];
+
 pub struct SafeModeWhitelistedCalls;
 impl Contains<RuntimeCall> for SafeModeWhitelistedCalls {
 	fn contains(call: &RuntimeCall) -> bool {
-		matches!(
-			call,
-			RuntimeCall::System(_) |
-				RuntimeCall::Timestamp(_) |
-				RuntimeCall::ParachainSystem(_) |
-				RuntimeCall::Sudo(_) |
-				RuntimeCall::Multisig(_) |
-				RuntimeCall::TxPause(_)
-		)
+		let pallet = frame_support::traits::GetCallMetadata::get_call_metadata(call).pallet_name;
+		SAFE_MODE_WHITELISTED_PALLETS.contains(&pallet)
 	}
 }
 
-/// Pallets whose calls `TxPause` must never pause; same set as the safe mode whitelist.
 pub struct TxPauseWhitelistedCalls;
 impl Contains<pallet_tx_pause::RuntimeCallNameOf<Runtime>> for TxPauseWhitelistedCalls {
 	fn contains(full_name: &pallet_tx_pause::RuntimeCallNameOf<Runtime>) -> bool {
-		matches!(
-			full_name.0.as_slice(),
-			b"System" | b"Timestamp" | b"ParachainSystem" | b"Sudo" | b"Multisig" | b"SafeMode"
-		)
+		SAFE_MODE_WHITELISTED_PALLETS
+			.iter()
+			.any(|p| p.as_bytes() == full_name.0.as_slice())
 	}
 }
 

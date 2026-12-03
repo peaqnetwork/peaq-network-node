@@ -23,7 +23,7 @@ use parachains_common::{
 };
 use polkadot_parachain::primitives::Sibling;
 use polkadot_runtime_common::xcm_sender::{ExponentialPrice, NoPriceForMessageDelivery};
-use runtime_common::{AccountIdToLocation, FixedRateOfForeignAsset};
+use runtime_common::{AccountIdToLocation, FixedRateOfForeignAsset, SafeModeXcmPause};
 use sp_runtime::{
 	traits::{ConstU32, Convert, MaybeEquivalence},
 	Perbill,
@@ -628,20 +628,11 @@ impl pallet_message_queue::Config for Runtime {
 	type QueueChangeHandler = NarrowOriginToSibling<XcmpQueue>;
 	// NarrowOriginToSibling calls XcmpQueue's is_paused if Origin is sibling. Allows all other
 	// origins. SafeModeXcmPause holds every queue while safe mode is on.
-	type QueuePausedQuery = (NarrowOriginToSibling<XcmpQueue>, SafeModeXcmPause);
+	type QueuePausedQuery = (NarrowOriginToSibling<XcmpQueue>, SafeModeXcmPause<Runtime>);
 	type WeightInfo = ();
 	type ServiceWeight = MessageQueueServiceWeight;
 
 	type IdleMaxServiceWeight = MessageQueueServiceWeight;
-}
-
-/// Pauses every inbound XCM queue (relay, siblings, here) while safe mode is on. Messages stay
-/// queued and are processed after safe mode ends.
-pub struct SafeModeXcmPause;
-impl frame_support::traits::QueuePausedQuery<AggregateMessageOrigin> for SafeModeXcmPause {
-	fn is_paused(_origin: &AggregateMessageOrigin) -> bool {
-		crate::SafeMode::is_entered()
-	}
 }
 
 #[cfg(test)]
