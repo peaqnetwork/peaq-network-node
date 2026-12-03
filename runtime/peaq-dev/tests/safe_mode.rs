@@ -431,6 +431,33 @@ fn tx_pause_stops_only_paused_calls() {
 	});
 }
 
+// AC8: every whitelisted pallet is unpausable; names come from the runtime so a rename or typo
+// in the byte-string whitelist fails here.
+#[test]
+fn whitelisted_pallets_cannot_be_paused() {
+	new_test_ext().execute_with(|| {
+		macro_rules! pallet_name {
+			($pallet:ident) => {
+				<Runtime as frame_system::Config>::PalletInfo::name::<runtime::$pallet>().unwrap()
+			};
+		}
+		for pallet in [
+			pallet_name!(System),
+			pallet_name!(Timestamp),
+			pallet_name!(ParachainSystem),
+			pallet_name!(Sudo),
+			pallet_name!(Multisig),
+			pallet_name!(SafeMode),
+			pallet_name!(TxPause),
+		] {
+			assert_noop!(
+				TxPause::pause(RuntimeOrigin::root(), call_name(pallet, "any_call")),
+				pallet_tx_pause::Error::<Runtime>::Unpausable
+			);
+		}
+	});
+}
+
 // AC9
 #[test]
 fn safe_mode_pauses_every_message_queue() {
