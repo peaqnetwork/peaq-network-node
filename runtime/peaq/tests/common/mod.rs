@@ -1,0 +1,91 @@
+//! Shared setup for the peaq runtime tests: an externality with the block-reward sinks in place,
+//! and the two numbers the ledger tests compare.
+
+#![allow(dead_code)]
+
+use frame_support::traits::fungible;
+use pallet_evm::{AddressMapping, FeeCalculator, Runner};
+use peaq_primitives_xcm::Balance;
+use peaq_runtime::{AccountId, Balances, BlockRewardMigrationSinks, Runtime};
+use sp_core::{H160, U256};
+
+pub fn account(id: [u8; 32]) -> AccountId {
+	id.into()
+}
+
+pub fn native_balance(who: &AccountId) -> Balance {
+	<Balances as fungible::Inspect<AccountId>>::balance(who)
+}
+
+pub fn native_issuance() -> Balance {
+	<Balances as fungible::Inspect<AccountId>>::total_issuance()
+}
+
+/// The sum of free and reserved balance over every account in `System::Account`. On a consistent
+/// chain this equals `TotalIssuance`.
+pub fn ledger_total() -> Balance {
+	frame_system::Account::<Runtime>::iter()
+		.map(|(_, info)| info.data.free + info.data.reserved)
+		.sum()
+}
+
+/// What the block-reward sinks hold together; native fees end up there.
+pub fn block_reward_pots() -> Balance {
+	BlockRewardMigrationSinks::get()
+		.iter()
+		.map(|sink| native_balance(&pallet_block_reward::Pallet::<Runtime>::resolve(&sink.target)))
+		.sum()
+}
+
+/// The `Balances::Issued` events deposited since the last `reset_events`.
+pub fn issued_events() -> usize {
+	frame_system::Pallet::<Runtime>::events()
+		.into_iter()
+		.filter(|record| {
+			matches!(
+				record.event,
+				peaq_runtime::RuntimeEvent::Balances(pallet_balances::Event::Issued { .. })
+			)
+		})
+		.count()
+}
+
+/// An empty chain at block 1 with the runtime's block-reward sinks configured.
+pub fn new_ext() -> sp_io::TestExternalities {
+	let mut ext = sp_io::TestExternalities::default();
+	ext.execute_with(|| {
+		frame_system::Pallet::<Runtime>::set_block_number(1);
+		pallet_block_reward::Sinks::<Runtime>::put(
+			frame_support::BoundedVec::try_from(BlockRewardMigrationSinks::get()).unwrap(),
+		);
+	});
+	ext
+}
+
+pub fn evm_account(address: H160) -> AccountId {
+	<Runtime as pallet_evm::Config>::AddressMapping::into_account_id(address)
+}
+
+/// A transactional EVM call from `source` with a priority fee of zero, as an Ethereum transaction
+/// would run it. Returns whether it succeeded and the returned (or revert) bytes.
+pub fn evm_call(source: H160, target: H160, input: Vec<u8>) -> (bool, Vec<u8>) {
+	let base_fee = <Runtime as pallet_evm::Config>::FeeCalculator::min_gas_price().0;
+	let info = <Runtime as pallet_evm::Config>::Runner::call(
+		source,
+		target,
+		input,
+		U256::zero(),
+		1_000_000,
+		Some(base_fee),
+		Some(U256::zero()),
+		None,
+		Vec::new(),
+		true,
+		true,
+		None,
+		None,
+		<Runtime as pallet_evm::Config>::config(),
+	)
+	.expect("the call is accepted");
+	(info.exit_reason.is_succeed(), info.value)
+}
