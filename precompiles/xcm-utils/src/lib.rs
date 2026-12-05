@@ -21,6 +21,7 @@
 use fp_evm::PrecompileHandle;
 use frame_support::{
 	dispatch::{GetDispatchInfo, PostDispatchInfo},
+	storage::TransactionOutcome,
 	traits::ConstU32,
 };
 use pallet_evm::AddressMapping;
@@ -28,7 +29,7 @@ use parity_scale_codec::{Decode, DecodeLimit, MaxEncodedLen};
 use peaq_precompile_utils::DEFAULT_PROOF_SIZE;
 use precompile_utils::{precompile_set::SelectorFilter, prelude::*};
 use sp_core::{H160, U256};
-use sp_runtime::traits::Dispatchable;
+use sp_runtime::{traits::Dispatchable, DispatchError};
 use sp_std::{boxed::Box, marker::PhantomData, vec, vec::Vec};
 use sp_weights::Weight;
 use xcm::{latest::prelude::*, VersionedXcm, MAX_XCM_DECODE_DEPTH};
@@ -71,6 +72,42 @@ where
 	}
 }
 
+/// What one second of weight (10^12 ref time) costs in `location`'s asset, as the configured
+/// trader prices it. The trader is dropped here and its `Drop` writes the fee it took to storage;
+/// callers must roll those writes back.
+fn units_per_second<XcmConfig: xcm_executor::Config>(location: Location) -> EvmResult<U256> {
+	// We will construct an asset with the max amount, and check how much we
+	// get in return to substract
+	let multiasset: xcm::latest::Asset = (location.clone(), u128::MAX).into();
+	let weight_per_second = 1_000_000_000_000u64;
+
+	let mut trader = <XcmConfig as xcm_executor::Config>::Trader::new();
+
+	let ctx = XcmContext { origin: Some(location), message_id: XcmHash::default(), topic: None };
+
+	// buy_weight returns unused assets
+	let unused = trader
+		.buy_weight(
+			Weight::from_parts(weight_per_second, DEFAULT_PROOF_SIZE),
+			vec![multiasset.clone()].into(),
+			&ctx,
+		)
+		.map_err(|_| {
+			RevertReason::custom("Asset not supported as fee payment").in_field("multilocation")
+		})?;
+
+	// we just need to substract from u128::MAX the unused assets
+	if let Some(amount) = unused
+		.fungible
+		.get(&multiasset.id)
+		.map(|&value| u128::MAX.saturating_sub(value))
+	{
+		Ok(amount.into())
+	} else {
+		Err(revert("Weight was too expensive to be bought with this asset"))
+	}
+}
+
 /// A precompile to wrap the functionality from xcm-utils
 pub struct XcmUtilsPrecompile<Runtime, XcmConfig>(PhantomData<(Runtime, XcmConfig)>);
 
@@ -99,37 +136,14 @@ where
 		// max encoded len: hash (16) + Multilocation + u128 (16)
 		handle.record_db_read::<Runtime>(32 + Location::max_encoded_len())?;
 
-		// We will construct an asset with the max amount, and check how much we
-		// get in return to substract
-		let multiasset: xcm::latest::Asset = (location.clone(), u128::MAX).into();
-		let weight_per_second = 1_000_000_000_000u64;
-
-		let mut trader = <XcmConfig as xcm_executor::Config>::Trader::new();
-
-		let ctx =
-			XcmContext { origin: Some(location), message_id: XcmHash::default(), topic: None };
-
-		// buy_weight returns unused assets
-		let unused = trader
-			.buy_weight(
-				Weight::from_parts(weight_per_second, DEFAULT_PROOF_SIZE),
-				vec![multiasset.clone()].into(),
-				&ctx,
-			)
-			.map_err(|_| {
-				RevertReason::custom("Asset not supported as fee payment").in_field("multilocation")
-			})?;
-
-		// we just need to substract from u128::MAX the unused assets
-		if let Some(amount) = unused
-			.fungible
-			.get(&multiasset.id)
-			.map(|&value| u128::MAX.saturating_sub(value))
-		{
-			Ok(amount.into())
-		} else {
-			Err(revert("Weight was too expensive to be bought with this asset"))
-		}
+		// Pricing runs the real trader, whose `Drop` writes the fee it took to storage. Pricing
+		// must not change state, so it runs in a storage transaction that is always rolled back.
+		frame_support::storage::with_transaction(|| {
+			TransactionOutcome::Rollback(Ok::<_, DispatchError>(units_per_second::<XcmConfig>(
+				location,
+			)))
+		})
+		.map_err(|_| revert("Storage transaction limit reached"))?
 	}
 
 	#[precompile::public("weightMessage(bytes)")]
