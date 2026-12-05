@@ -73,6 +73,8 @@ pub fn new_ext() -> sp_io::TestExternalities {
 	ext
 }
 
+const GAS: u64 = 1_000_000;
+
 pub fn evm_account(address: H160) -> AccountId {
 	<Runtime as pallet_evm::Config>::AddressMapping::into_account_id(address)
 }
@@ -80,7 +82,7 @@ pub fn evm_account(address: H160) -> AccountId {
 /// A transactional EVM call from `source` with a priority fee of zero, as an Ethereum transaction
 /// would run it. Returns whether it succeeded and the returned (or revert) bytes.
 pub fn evm_call(source: H160, target: H160, input: Vec<u8>) -> (bool, Vec<u8>) {
-	let info = evm_call_info(source, target, input, None, None);
+	let info = evm_call_info(source, target, input, None);
 	(info.exit_reason.is_succeed(), info.value)
 }
 
@@ -88,17 +90,14 @@ pub fn evm_call(source: H160, target: H160, input: Vec<u8>) -> (bool, Vec<u8>) {
 /// `weight_info.proof_size_usage` is the proof size the call recorded.
 pub fn evm_call_recording_proof_size(source: H160, target: H160, input: Vec<u8>) -> CallInfo {
 	let weight_limit = <Runtime as pallet_evm::Config>::GasWeightMapping::gas_to_weight(GAS, true);
-	evm_call_info(source, target, input, Some(weight_limit), Some(0))
+	evm_call_info(source, target, input, Some(weight_limit))
 }
-
-const GAS: u64 = 1_000_000;
 
 fn evm_call_info(
 	source: H160,
 	target: H160,
 	input: Vec<u8>,
 	weight_limit: Option<Weight>,
-	proof_size_base_cost: Option<u64>,
 ) -> CallInfo {
 	let base_fee = <Runtime as pallet_evm::Config>::FeeCalculator::min_gas_price().0;
 	<Runtime as pallet_evm::Config>::Runner::call(
@@ -114,7 +113,8 @@ fn evm_call_info(
 		true,
 		true,
 		weight_limit,
-		proof_size_base_cost,
+		// With a weight limit, start the recorded proof size at zero.
+		weight_limit.map(|_| 0),
 		<Runtime as pallet_evm::Config>::config(),
 	)
 	.expect("the call is accepted")

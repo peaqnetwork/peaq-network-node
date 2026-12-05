@@ -6,6 +6,7 @@ mod common;
 
 use common::*;
 use frame_support::traits::fungibles;
+use pallet_evm_precompile_assets_erc20::Erc20AssetsPrecompileSetCall;
 use pallet_evm_precompile_xtokens::XtokensPrecompileCall;
 use peaq_primitives_xcm::EVMAddressToAssetId;
 use peaq_runtime::{AccountId, Assets, Runtime};
@@ -17,10 +18,10 @@ const ASSET_ID: u64 = 1;
 const HOLDER: H160 = H160::repeat_byte(0x11);
 const AMOUNT: u128 = 1_000;
 
-/// `proof_size_usage` of `balanceOf(new address)` and `allowance(new address, new address)` on
-/// base 9c3e606e, measured with `evm_call_recording_proof_size`.
-const BASE_BALANCE_OF: u64 = 466;
-const BASE_ALLOWANCE: u64 = 466;
+/// `proof_size_usage` of `balanceOf(new address)` and of `allowance(new address, new address)`
+/// before the address mapping read was recorded (both 466), measured with
+/// `evm_call_recording_proof_size`.
+const BASE: u64 = 466;
 /// `AddressUnification::Accounts`: Twox64Concat key (8) + H160 (20) + AccountId (32).
 const MAPPING_READ: u64 = 60;
 
@@ -47,23 +48,14 @@ fn other_address() -> H160 {
 	H160(bytes)
 }
 
-fn word(address: H160) -> [u8; 32] {
-	let mut word = [0u8; 32];
-	word[12..].copy_from_slice(address.as_bytes());
-	word
-}
+type Erc20Call = Erc20AssetsPrecompileSetCall<Runtime, ()>;
 
 fn balance_of(who: H160) -> Vec<u8> {
-	let mut input = vec![0x70, 0xa0, 0x82, 0x31];
-	input.extend_from_slice(&word(who));
-	input
+	Erc20Call::balance_of { who: Address(who) }.into()
 }
 
 fn allowance(owner: H160, spender: H160) -> Vec<u8> {
-	let mut input = vec![0xdd, 0x62, 0xed, 0x3e];
-	input.extend_from_slice(&word(owner));
-	input.extend_from_slice(&word(spender));
-	input
+	Erc20Call::allowance { owner: Address(owner), spender: Address(spender) }.into()
 }
 
 // AC4
@@ -91,7 +83,7 @@ fn address_mapping_reads_are_recorded_as_proof_size() {
 		);
 		assert!(info.exit_reason.is_succeed());
 		let used = info.weight_info.unwrap().proof_size_usage.unwrap();
-		assert!(used >= BASE_BALANCE_OF + MAPPING_READ, "balanceOf recorded {used}");
+		assert!(used >= BASE + MAPPING_READ, "balanceOf recorded {used}");
 
 		let info = evm_call_recording_proof_size(
 			HOLDER,
@@ -100,7 +92,7 @@ fn address_mapping_reads_are_recorded_as_proof_size() {
 		);
 		assert!(info.exit_reason.is_succeed());
 		let used = info.weight_info.unwrap().proof_size_usage.unwrap();
-		assert!(used >= BASE_ALLOWANCE + 2 * MAPPING_READ, "allowance recorded {used}");
+		assert!(used >= BASE + 2 * MAPPING_READ, "allowance recorded {used}");
 	});
 }
 
