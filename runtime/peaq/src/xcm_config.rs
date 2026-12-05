@@ -344,7 +344,8 @@ impl xcm_executor::Config for XcmConfig {
 	type XcmRecorder = ();
 }
 
-/// No local origins on this chain are allowed to dispatch XCM sends/executions.
+/// Converts a signed local origin into its `AccountId32` location. Used for local XCM execution
+/// (`ExecuteXcmOrigin`); raw sends (`SendXcmOrigin`) do not accept it.
 pub type LocalOriginToLocation = SignedToAccountId32<RuntimeOrigin, AccountId, RelayNetwork>;
 
 /// The means for routing XCM messages which are not for local execution into the right message
@@ -363,7 +364,10 @@ parameter_types! {
 
 impl pallet_xcm::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
-	type SendXcmOrigin = EnsureXcmOrigin<RuntimeOrigin, LocalOriginToLocation>;
+	// Only Root may send an arbitrary XCM: `()` converts no origin, and `EnsureXcmOrigin` maps Root
+	// to `Here`. Signed accounts, directly or through the xcm-utils precompile's `xcmSend`, get
+	// `BadOrigin`. Cross-chain transfers do not go through this origin.
+	type SendXcmOrigin = EnsureXcmOrigin<RuntimeOrigin, ()>;
 	type XcmRouter = XcmRouter;
 	type ExecuteXcmOrigin = EnsureXcmOrigin<RuntimeOrigin, LocalOriginToLocation>;
 	type XcmExecuteFilter = Nothing;

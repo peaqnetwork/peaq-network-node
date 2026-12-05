@@ -344,7 +344,8 @@ impl xcm_executor::Config for XcmConfig {
 	type XcmRecorder = ();
 }
 
-/// No local origins on this chain are allowed to dispatch XCM sends/executions.
+/// Converts a signed local origin into its `AccountId32` location. Used for local XCM execution
+/// (`ExecuteXcmOrigin`); raw sends (`SendXcmOrigin`) do not accept it.
 pub type LocalOriginToLocation = SignedToAccountId32<RuntimeOrigin, AccountId, RelayNetwork>;
 
 /// The means for routing XCM messages which are not for local execution into the right message
@@ -363,7 +364,10 @@ parameter_types! {
 
 impl pallet_xcm::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
-	type SendXcmOrigin = EnsureXcmOrigin<RuntimeOrigin, LocalOriginToLocation>;
+	// Only Root may send an arbitrary XCM: `()` converts no origin, and `EnsureXcmOrigin` maps Root
+	// to `Here`. Signed accounts, directly or through the xcm-utils precompile's `xcmSend`, get
+	// `BadOrigin`. Cross-chain transfers do not go through this origin.
+	type SendXcmOrigin = EnsureXcmOrigin<RuntimeOrigin, ()>;
 	type XcmRouter = XcmRouter;
 	type ExecuteXcmOrigin = EnsureXcmOrigin<RuntimeOrigin, LocalOriginToLocation>;
 	type XcmExecuteFilter = Everything;
@@ -602,6 +606,32 @@ mod tests {
 				fee,
 				"the fee must be burned once: T1={t1} T2={t2} fee={fee} T2-T1={}",
 				t2 as i128 - t1 as i128
+			);
+		});
+	}
+
+	// Raw sends are Root only: a signed account gets `BadOrigin` and nothing is queued.
+	#[test]
+	fn signed_xcm_send_is_rejected_with_bad_origin() {
+		sp_io::TestExternalities::default().execute_with(|| {
+			// Without a known XCM version for the relay chain the router would refuse the message
+			// for another reason.
+			PolkadotXcm::force_default_xcm_version(
+				RuntimeOrigin::root(),
+				Some(xcm::latest::VERSION),
+			)
+			.unwrap();
+			let alice: AccountId = [1u8; 32].into();
+
+			let result = PolkadotXcm::send(
+				RuntimeOrigin::signed(alice),
+				Box::new(xcm::VersionedLocation::from(Location::parent())),
+				Box::new(xcm::VersionedXcm::from(Xcm(vec![ClearOrigin]))),
+			);
+
+			assert_eq!(result, Err(sp_runtime::DispatchError::BadOrigin));
+			assert!(
+				cumulus_pallet_parachain_system::PendingUpwardMessages::<Runtime>::get().is_empty()
 			);
 		});
 	}
