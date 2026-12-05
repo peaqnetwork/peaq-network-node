@@ -370,7 +370,7 @@ impl pallet_xcm::Config for Runtime {
 	type SendXcmOrigin = EnsureXcmOrigin<RuntimeOrigin, ()>;
 	type XcmRouter = XcmRouter;
 	type ExecuteXcmOrigin = EnsureXcmOrigin<RuntimeOrigin, LocalOriginToLocation>;
-	type XcmExecuteFilter = Everything;
+	type XcmExecuteFilter = Nothing;
 	type XcmExecutor = XcmExecutor<XcmConfig>;
 	type XcmTeleportFilter = Nothing;
 	type XcmReserveTransferFilter = Everything;
@@ -632,6 +632,70 @@ mod tests {
 			assert_eq!(result, Err(sp_runtime::DispatchError::BadOrigin));
 			assert!(
 				cumulus_pallet_parachain_system::PendingUpwardMessages::<Runtime>::get().is_empty()
+			);
+		});
+	}
+
+	fn signed_alice_with_funds() -> RuntimeOrigin {
+		PolkadotXcm::force_default_xcm_version(RuntimeOrigin::root(), Some(xcm::latest::VERSION))
+			.unwrap();
+		let alice: AccountId = [1u8; 32].into();
+		<Balances as frame_support::traits::fungible::Mutate<AccountId>>::mint_into(
+			&alice,
+			1_000_000_000_000_000_000,
+		)
+		.unwrap();
+		RuntimeOrigin::signed(alice)
+	}
+
+	// A signed origin cannot dispatch `transfer_assets_using_type_and_then`.
+	#[test]
+	fn signed_transfer_assets_using_type_and_then_is_filtered() {
+		use sp_runtime::traits::Dispatchable;
+		use xcm_executor::traits::TransferType;
+
+		sp_io::TestExternalities::default().execute_with(|| {
+			let origin = signed_alice_with_funds();
+			let call =
+				RuntimeCall::PolkadotXcm(pallet_xcm::Call::transfer_assets_using_type_and_then {
+					dest: Box::new(xcm::VersionedLocation::from(Location::parent())),
+					assets: Box::new(xcm::VersionedAssets::from(xcm::latest::Assets::from(vec![
+						(Here, 1u128).into(),
+					]))),
+					assets_transfer_type: Box::new(TransferType::LocalReserve),
+					remote_fees_id: Box::new(xcm::VersionedAssetId::from(AssetId(Here.into()))),
+					fees_transfer_type: Box::new(TransferType::LocalReserve),
+					custom_xcm_on_dest: Box::new(xcm::VersionedXcm::from(Xcm(vec![ClearOrigin]))),
+					weight_limit: Unlimited,
+				});
+
+			let result = call.dispatch(origin);
+
+			assert_eq!(
+				result.map_err(|e| e.error),
+				Err(frame_system::Error::<Runtime>::CallFiltered.into())
+			);
+			assert!(
+				cumulus_pallet_parachain_system::PendingUpwardMessages::<Runtime>::get().is_empty()
+			);
+		});
+	}
+
+	// A signed origin cannot execute an XCM locally, as in peaq and krest.
+	#[test]
+	fn signed_xcm_execute_is_filtered() {
+		sp_io::TestExternalities::default().execute_with(|| {
+			let origin = signed_alice_with_funds();
+
+			let result = PolkadotXcm::execute(
+				origin,
+				Box::new(xcm::VersionedXcm::from(Xcm(vec![ClearOrigin]))),
+				Weight::from_parts(1_000_000_000, 64 * 1024),
+			);
+
+			assert_eq!(
+				result.map_err(|e| e.error),
+				Err(pallet_xcm::Error::<Runtime>::Filtered.into())
 			);
 		});
 	}

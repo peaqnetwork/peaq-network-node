@@ -289,6 +289,10 @@ impl Contains<RuntimeCall> for BaseFilter {
 					Ok(id) => id.is_allow_to_create(),
 					Err(_) => false,
 				},
+			// Not available to signed origins. Root is not subject to this filter.
+			RuntimeCall::PolkadotXcm(pallet_xcm::Call::transfer_assets_using_type_and_then {
+				..
+			}) => false,
 			// These modules are not allowed to be called by transactions:
 			// To leave collator just shutdown it, next session funds will be released
 			// Other modules should works:

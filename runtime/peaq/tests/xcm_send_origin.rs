@@ -11,12 +11,13 @@ use pallet_evm_precompile_xcm_utils::XcmUtilsPrecompileCall;
 use parity_scale_codec::Encode;
 use peaq_primitives_xcm::Balance;
 use peaq_runtime::{
-	xcm_config::XcmConfig, AccountId, Assets, Balances, PolkadotXcm, Runtime, RuntimeOrigin,
-	XTokens, XcAssetConfig,
+	xcm_config::XcmConfig, AccountId, Assets, Balances, PolkadotXcm, Runtime, RuntimeCall,
+	RuntimeOrigin, XTokens, XcAssetConfig,
 };
 use sp_core::H160;
-use sp_runtime::DispatchError;
-use xcm::{latest::prelude::*, VersionedLocation, VersionedXcm};
+use sp_runtime::{traits::Dispatchable, DispatchError};
+use xcm::{latest::prelude::*, VersionedAssetId, VersionedAssets, VersionedLocation, VersionedXcm};
+use xcm_executor::traits::TransferType;
 
 const ALICE: [u8; 32] = [1; 32];
 const EOA: H160 = H160::repeat_byte(0x11);
@@ -79,7 +80,9 @@ fn eoa_cannot_raw_send_through_the_precompile() {
 
 		let (ok, returned) = evm_call(EOA, H160::from_low_u64_be(2052), input);
 
-		assert!(!ok, "xcmSend reverts: {returned:?}");
+		assert!(!ok, "xcmSend reverts");
+		let reason = String::from_utf8_lossy(&returned);
+		assert!(reason.contains("BadOrigin"), "the revert names the origin check: {reason}");
 		assert_eq!(pending_upward(), before);
 	});
 }
@@ -130,5 +133,35 @@ fn relay_token_transfer_to_the_relay_chain_still_works() {
 			<Assets as fungibles::Inspect<AccountId>>::balance(RELAY_ASSET_ID, &alice),
 			9 * RELAY_AMOUNT
 		);
+	});
+}
+
+// AC7: a signed origin cannot dispatch `transfer_assets_using_type_and_then`.
+#[test]
+fn signed_transfer_assets_using_type_and_then_is_filtered() {
+	ext().execute_with(|| {
+		let before = pending_upward();
+		let custom_xcm = Xcm::<()>(vec![ClearOrigin]);
+		let call =
+			RuntimeCall::PolkadotXcm(pallet_xcm::Call::transfer_assets_using_type_and_then {
+				dest: parent(),
+				assets: Box::new(VersionedAssets::from(xcm::latest::Assets::from(vec![(
+					Here, 1u128,
+				)
+					.into()]))),
+				assets_transfer_type: Box::new(TransferType::LocalReserve),
+				remote_fees_id: Box::new(VersionedAssetId::from(AssetId(Here.into()))),
+				fees_transfer_type: Box::new(TransferType::LocalReserve),
+				custom_xcm_on_dest: Box::new(VersionedXcm::from(custom_xcm)),
+				weight_limit: Unlimited,
+			});
+
+		let result = call.dispatch(RuntimeOrigin::signed(account(ALICE)));
+
+		assert_eq!(
+			result.map_err(|e| e.error),
+			Err(frame_system::Error::<Runtime>::CallFiltered.into())
+		);
+		assert_eq!(pending_upward(), before);
 	});
 }
