@@ -3,8 +3,9 @@
 
 #![allow(dead_code)]
 
-use frame_support::traits::fungible;
-use pallet_evm::{AddressMapping, FeeCalculator, Runner};
+use fp_evm::CallInfo;
+use frame_support::{traits::fungible, weights::Weight};
+use pallet_evm::{AddressMapping, FeeCalculator, GasWeightMapping, Runner};
 use peaq_primitives_xcm::Balance;
 use peaq_runtime::{AccountId, Balances, BlockRewardMigrationSinks, Runtime};
 use sp_core::{H160, U256};
@@ -79,23 +80,42 @@ pub fn evm_account(address: H160) -> AccountId {
 /// A transactional EVM call from `source` with a priority fee of zero, as an Ethereum transaction
 /// would run it. Returns whether it succeeded and the returned (or revert) bytes.
 pub fn evm_call(source: H160, target: H160, input: Vec<u8>) -> (bool, Vec<u8>) {
+	let info = evm_call_info(source, target, input, None, None);
+	(info.exit_reason.is_succeed(), info.value)
+}
+
+/// Like `evm_call`, but with a weight limit and a proof size base cost of zero, so the result's
+/// `weight_info.proof_size_usage` is the proof size the call recorded.
+pub fn evm_call_recording_proof_size(source: H160, target: H160, input: Vec<u8>) -> CallInfo {
+	let weight_limit = <Runtime as pallet_evm::Config>::GasWeightMapping::gas_to_weight(GAS, true);
+	evm_call_info(source, target, input, Some(weight_limit), Some(0))
+}
+
+const GAS: u64 = 1_000_000;
+
+fn evm_call_info(
+	source: H160,
+	target: H160,
+	input: Vec<u8>,
+	weight_limit: Option<Weight>,
+	proof_size_base_cost: Option<u64>,
+) -> CallInfo {
 	let base_fee = <Runtime as pallet_evm::Config>::FeeCalculator::min_gas_price().0;
-	let info = <Runtime as pallet_evm::Config>::Runner::call(
+	<Runtime as pallet_evm::Config>::Runner::call(
 		source,
 		target,
 		input,
 		U256::zero(),
-		1_000_000,
+		GAS,
 		Some(base_fee),
 		Some(U256::zero()),
 		None,
 		Vec::new(),
 		true,
 		true,
-		None,
-		None,
+		weight_limit,
+		proof_size_base_cost,
 		<Runtime as pallet_evm::Config>::config(),
 	)
-	.expect("the call is accepted");
-	(info.exit_reason.is_succeed(), info.value)
+	.expect("the call is accepted")
 }
