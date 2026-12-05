@@ -29,7 +29,7 @@ use parity_scale_codec::{Decode, DecodeLimit, MaxEncodedLen};
 use peaq_precompile_utils::DEFAULT_PROOF_SIZE;
 use precompile_utils::{precompile_set::SelectorFilter, prelude::*};
 use sp_core::{H160, U256};
-use sp_runtime::{traits::Dispatchable, DispatchError};
+use sp_runtime::traits::Dispatchable;
 use sp_std::{boxed::Box, marker::PhantomData, vec, vec::Vec};
 use sp_weights::Weight;
 use xcm::{latest::prelude::*, VersionedXcm, MAX_XCM_DECODE_DEPTH};
@@ -73,9 +73,18 @@ where
 }
 
 /// What one second of weight (10^12 ref time) costs in `location`'s asset, as the configured
-/// trader prices it. The trader is dropped here and its `Drop` writes the fee it took to storage;
-/// callers must roll those writes back.
+/// trader prices it. Leaves no writes behind.
 fn units_per_second<XcmConfig: xcm_executor::Config>(location: Location) -> EvmResult<U256> {
+	// The trader's `Drop` writes the fee it took to storage, so pricing runs in a storage
+	// transaction that is always rolled back.
+	frame_support::storage::transactional::with_transaction_opaque_err(|| {
+		TransactionOutcome::Rollback(buy_one_second::<XcmConfig>(location))
+	})
+	.map_err(|()| revert("Storage transaction limit reached"))?
+}
+
+/// Buys one second of weight with `location`'s asset from a new trader, then drops the trader.
+fn buy_one_second<XcmConfig: xcm_executor::Config>(location: Location) -> EvmResult<U256> {
 	// We will construct an asset with the max amount, and check how much we
 	// get in return to substract
 	let multiasset: xcm::latest::Asset = (location.clone(), u128::MAX).into();
@@ -136,14 +145,7 @@ where
 		// max encoded len: hash (16) + Multilocation + u128 (16)
 		handle.record_db_read::<Runtime>(32 + Location::max_encoded_len())?;
 
-		// Pricing runs the real trader, whose `Drop` writes the fee it took to storage. Pricing
-		// must not change state, so it runs in a storage transaction that is always rolled back.
-		frame_support::storage::with_transaction(|| {
-			TransactionOutcome::Rollback(Ok::<_, DispatchError>(units_per_second::<XcmConfig>(
-				location,
-			)))
-		})
-		.map_err(|_| revert("Storage transaction limit reached"))?
+		units_per_second::<XcmConfig>(location)
 	}
 
 	#[precompile::public("weightMessage(bytes)")]

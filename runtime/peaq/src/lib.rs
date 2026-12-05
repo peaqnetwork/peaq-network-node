@@ -313,7 +313,8 @@ impl Contains<RuntimeCall> for BaseFilter {
 					Ok(id) => id.is_allow_to_create(),
 					Err(_) => false,
 				},
-			// Not available to signed origins. Root is not subject to this filter.
+			// Not available to signed origins. Root is not subject to this filter. See also
+			// `SendXcmOrigin` and `XcmExecuteFilter` in `xcm_config.rs`.
 			RuntimeCall::PolkadotXcm(pallet_xcm::Call::transfer_assets_using_type_and_then {
 				..
 			}) => false,

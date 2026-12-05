@@ -6,13 +6,13 @@ mod common;
 
 use common::*;
 use cumulus_pallet_parachain_system::PendingUpwardMessages;
-use frame_support::traits::{fungible, fungibles};
+use frame_support::traits::fungibles;
 use pallet_evm_precompile_xcm_utils::XcmUtilsPrecompileCall;
 use parity_scale_codec::Encode;
 use peaq_primitives_xcm::Balance;
 use peaq_runtime::{
-	xcm_config::XcmConfig, AccountId, Assets, Balances, PolkadotXcm, Runtime, RuntimeCall,
-	RuntimeOrigin, XTokens, XcAssetConfig,
+	xcm_config::XcmConfig, AccountId, Assets, PolkadotXcm, Runtime, RuntimeCall, RuntimeOrigin,
+	XTokens, XcAssetConfig,
 };
 use sp_core::H160;
 use sp_runtime::{traits::Dispatchable, DispatchError};
@@ -42,13 +42,8 @@ fn ext() -> sp_io::TestExternalities {
 		// Without a known XCM version for the relay chain the router refuses every message.
 		PolkadotXcm::force_default_xcm_version(RuntimeOrigin::root(), Some(xcm::latest::VERSION))
 			.unwrap();
-		<Balances as fungible::Mutate<AccountId>>::mint_into(&account(ALICE), 1_000_000_000_000)
-			.unwrap();
-		<Balances as fungible::Mutate<AccountId>>::mint_into(
-			&evm_account(EOA),
-			1_000_000_000_000_000_000_000,
-		)
-		.unwrap();
+		fund(&account(ALICE), 1_000_000_000_000);
+		fund(&evm_account(EOA), 1_000_000_000_000_000_000_000);
 	});
 	ext
 }
@@ -74,11 +69,11 @@ fn eoa_cannot_raw_send_through_the_precompile() {
 		let before = pending_upward();
 		let input: Vec<u8> = XcmUtilsPrecompileCall::<Runtime, XcmConfig>::xcm_send {
 			dest: Location::parent(),
-			message: VersionedXcm::<()>::from(Xcm(vec![ClearOrigin])).encode().into(),
+			message: clear_origin().encode().into(),
 		}
 		.into();
 
-		let (ok, returned) = evm_call(EOA, H160::from_low_u64_be(2052), input);
+		let (ok, returned) = evm_call(EOA, xcm_utils_precompile(), input);
 
 		assert!(!ok, "xcmSend reverts");
 		let reason = String::from_utf8_lossy(&returned);
@@ -141,7 +136,6 @@ fn relay_token_transfer_to_the_relay_chain_still_works() {
 fn signed_transfer_assets_using_type_and_then_is_filtered() {
 	ext().execute_with(|| {
 		let before = pending_upward();
-		let custom_xcm = Xcm::<()>(vec![ClearOrigin]);
 		let call =
 			RuntimeCall::PolkadotXcm(pallet_xcm::Call::transfer_assets_using_type_and_then {
 				dest: parent(),
@@ -152,7 +146,7 @@ fn signed_transfer_assets_using_type_and_then_is_filtered() {
 				assets_transfer_type: Box::new(TransferType::LocalReserve),
 				remote_fees_id: Box::new(VersionedAssetId::from(AssetId(Here.into()))),
 				fees_transfer_type: Box::new(TransferType::LocalReserve),
-				custom_xcm_on_dest: Box::new(VersionedXcm::from(custom_xcm)),
+				custom_xcm_on_dest: clear_origin(),
 				weight_limit: Unlimited,
 			});
 

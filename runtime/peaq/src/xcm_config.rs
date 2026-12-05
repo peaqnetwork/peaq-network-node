@@ -254,9 +254,8 @@ pub type PeaqXcmFungibleFeeHandler = XcmFungibleFeeHandler<
 // trait
 //
 // The fee arrives as a fungible `Credit` and leaves as a `NegativeImbalance` of the same amount.
-// The `Credit` is forgotten rather than dropped: dropping it would lower total issuance by the fee
-// while BlockReward still pays the fee out, so the sum of balances would exceed total issuance by
-// every PEAQ-paid XCM fee. After the hand-over the `NegativeImbalance` is the only copy of the fee.
+// The `Credit` is forgotten rather than dropped, so the `NegativeImbalance` is the only copy of
+// the fee and total issuance stays equal to the sum of balances.
 // This is exact only because `Credit<AccountId, Balances>` and `NegativeImbalance` belong to the
 // same `Balances` instance and adjust the same `TotalIssuance`. polkadot-sdk stable2603 has
 // `UnsafeConstructorDestructor::forget_imbalance` for this (used in peaq-network-node commit
@@ -537,6 +536,13 @@ mod tests {
 	use super::*;
 	use frame_support::traits::fungible::{Balanced, Inspect};
 
+	// 70/30 does not split this evenly, so the last sink takes a remainder.
+	const FEE: Balance = 1_000_000_000_000_007;
+
+	fn issuance() -> Balance {
+		<Balances as Inspect<AccountId>>::total_issuance()
+	}
+
 	// Calls `BlockRewardWrapper` directly with a `Credit` like the one `UsingComponents` hands
 	// over. The fee must reach the block-reward sinks in full without changing total issuance.
 	#[test]
@@ -551,7 +557,6 @@ mod tests {
 			pallet_block_reward::Sinks::<Runtime>::put(
 				frame_support::BoundedVec::try_from(sinks).unwrap(),
 			);
-			let issuance = || <Balances as Inspect<AccountId>>::total_issuance();
 			let sinks_total = || {
 				sink_accounts
 					.iter()
@@ -559,9 +564,7 @@ mod tests {
 					.sum::<Balance>()
 			};
 
-			// 70/30 does not split this evenly, so the last sink takes a remainder.
-			let fee: Balance = 1_000_000_000_000_007;
-			let credit = <Balances as Balanced<AccountId>>::issue(fee);
+			let credit = <Balances as Balanced<AccountId>>::issue(FEE);
 			let (t1, sinks_before) = (issuance(), sinks_total());
 
 			BlockRewardWrapper::on_unbalanced(credit);
@@ -570,11 +573,11 @@ mod tests {
 			assert_eq!(
 				t2,
 				t1,
-				"total issuance changed: T1={t1} T2={t2} fee={fee} T2-T1={} sinks received={}",
+				"total issuance changed: T1={t1} T2={t2} fee={FEE} T2-T1={} sinks received={}",
 				t2 as i128 - t1 as i128,
 				sinks_after - sinks_before
 			);
-			assert_eq!(sinks_after - sinks_before, fee, "the sinks together must receive the fee");
+			assert_eq!(sinks_after - sinks_before, FEE, "the sinks together must receive the fee");
 		});
 	}
 
@@ -584,18 +587,13 @@ mod tests {
 	fn block_reward_wrapper_burns_fee_once_when_there_are_no_sinks() {
 		sp_io::TestExternalities::default().execute_with(|| {
 			frame_system::Pallet::<Runtime>::set_block_number(1);
-			pallet_block_reward::Sinks::<Runtime>::put(frame_support::BoundedVec::<
-				pallet_block_reward::Sink,
-				<Runtime as pallet_block_reward::Config>::MaxSinks,
-			>::default());
-			let issuance = || <Balances as Inspect<AccountId>>::total_issuance();
+			assert!(pallet_block_reward::Sinks::<Runtime>::get().is_empty());
 
-			let fee: Balance = 1_000_000_000_000_007;
 			// Issuance well above the fee, so a drop of 2 x fee would show instead of saturating.
 			let holder: AccountId = [7u8; 32].into();
-			let funds = <Balances as Balanced<AccountId>>::issue(10 * fee);
+			let funds = <Balances as Balanced<AccountId>>::issue(10 * FEE);
 			assert!(<Balances as Balanced<AccountId>>::resolve(&holder, funds).is_ok());
-			let credit = <Balances as Balanced<AccountId>>::issue(fee);
+			let credit = <Balances as Balanced<AccountId>>::issue(FEE);
 			let t1 = issuance();
 
 			BlockRewardWrapper::on_unbalanced(credit);
@@ -603,8 +601,8 @@ mod tests {
 			let t2 = issuance();
 			assert_eq!(
 				t1 - t2,
-				fee,
-				"the fee must be burned once: T1={t1} T2={t2} fee={fee} T2-T1={}",
+				FEE,
+				"the fee must be burned once: T1={t1} T2={t2} fee={FEE} T2-T1={}",
 				t2 as i128 - t1 as i128
 			);
 		});

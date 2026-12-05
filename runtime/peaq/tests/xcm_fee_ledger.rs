@@ -24,11 +24,7 @@ fn local(id: [u8; 32]) -> Location {
 #[test]
 fn trader_fee_in_peaq_keeps_ledger_equal_to_issuance() {
 	new_ext().execute_with(|| {
-		<peaq_runtime::Balances as frame_support::traits::fungible::Mutate<_>>::mint_into(
-			&account(PAYER),
-			10 * NATIVE_WITHDRAW,
-		)
-		.unwrap();
+		fund(&account(PAYER), 10 * NATIVE_WITHDRAW);
 		assert_eq!(ledger_total(), native_issuance());
 		let pots_before = block_reward_pots();
 
@@ -58,11 +54,7 @@ fn trader_fee_in_peaq_keeps_ledger_equal_to_issuance() {
 fn xcm_paid_in_peaq_keeps_ledger_equal_to_issuance_and_issues_once() {
 	new_ext().execute_with(|| {
 		let (payer, beneficiary) = (account(PAYER), account(BENEFICIARY));
-		<peaq_runtime::Balances as frame_support::traits::fungible::Mutate<_>>::mint_into(
-			&payer,
-			10 * NATIVE_WITHDRAW,
-		)
-		.unwrap();
+		fund(&payer, 10 * NATIVE_WITHDRAW);
 		assert_eq!(ledger_total(), native_issuance());
 		let (payer_before, beneficiary_before, pots_before) =
 			(native_balance(&payer), native_balance(&beneficiary), block_reward_pots());

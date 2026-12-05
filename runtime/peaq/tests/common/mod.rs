@@ -17,6 +17,16 @@ pub fn native_balance(who: &AccountId) -> Balance {
 	<Balances as fungible::Inspect<AccountId>>::balance(who)
 }
 
+/// Mints `amount` PEAQ into `who`.
+pub fn fund(who: &AccountId, amount: Balance) {
+	<Balances as fungible::Mutate<AccountId>>::mint_into(who, amount).unwrap();
+}
+
+/// The xcm-utils precompile (0x…0804).
+pub fn xcm_utils_precompile() -> H160 {
+	H160::from_low_u64_be(2052)
+}
+
 pub fn native_issuance() -> Balance {
 	<Balances as fungible::Inspect<AccountId>>::total_issuance()
 }

@@ -7,13 +7,13 @@ mod common;
 use common::*;
 use frame_support::{
 	storage::{with_transaction, TransactionOutcome},
-	traits::{fungible, fungibles},
+	traits::fungibles,
 };
 use pallet_evm_precompile_xcm_utils::XcmUtilsPrecompileCall;
 use peaq_primitives_xcm::Balance;
 use peaq_runtime::{
-	xcm_config::XcmConfig, AccountId, Assets, Balances, PeaqPotAccount, Runtime, RuntimeOrigin,
-	WeightToFee, XcAssetConfig,
+	xcm_config::XcmConfig, AccountId, Assets, PeaqPotAccount, Runtime, RuntimeOrigin, WeightToFee,
+	XcAssetConfig,
 };
 use sp_core::{H160, U256};
 use sp_runtime::DispatchError;
@@ -22,15 +22,10 @@ use xcm::{latest::prelude::*, VersionedLocation};
 
 type PCall = XcmUtilsPrecompileCall<Runtime, XcmConfig>;
 
-const PRECOMPILE: u64 = 2052;
 const CALLER: H160 = H160::repeat_byte(0x11);
 const STATIC_CALLER_CONTRACT: H160 = H160::repeat_byte(0x22);
 const FOREIGN_ASSET_ID: u64 = 1;
 const FOREIGN_UNITS_PER_SECOND: u128 = 7_000_000_000;
-
-fn precompile_address() -> H160 {
-	H160::from_low_u64_be(PRECOMPILE)
-}
 
 fn foreign_location() -> Location {
 	Location::new(1, [Parachain(2000)])
@@ -56,7 +51,7 @@ fn static_forwarder_code() -> Vec<u8> {
 		0x60, 0x00, 0x60, 0x00, 0x36, 0x60, 0x00, // retSize, retOffset, argsSize, argsOffset
 		0x73, // PUSH20 <precompile>
 	];
-	code.extend_from_slice(precompile_address().as_bytes());
+	code.extend_from_slice(xcm_utils_precompile().as_bytes());
 	code.extend_from_slice(&[
 		0x5a, 0xfa, // staticcall(gas, ...)
 		0x3d, 0x60, 0x00, 0x60, 0x00, 0x3e, // returndatacopy(0, 0, returndatasize)
@@ -70,11 +65,7 @@ fn static_forwarder_code() -> Vec<u8> {
 fn ext() -> sp_io::TestExternalities {
 	let mut ext = new_ext();
 	ext.execute_with(|| {
-		<Balances as fungible::Mutate<AccountId>>::mint_into(
-			&caller_account(),
-			1_000_000_000_000_000_000_000,
-		)
-		.unwrap();
+		fund(&caller_account(), 1_000_000_000_000_000_000_000);
 
 		<Assets as fungibles::Create<AccountId>>::create(
 			FOREIGN_ASSET_ID,
@@ -167,7 +158,7 @@ fn native_location_called_twice_from_a_transaction_leaves_no_writes() {
 			frame_system::Pallet::<Runtime>::reset_events();
 
 			let (ok, returned) =
-				evm_call(precompile_address(), get_units_per_second(Location::here()));
+				evm_call(xcm_utils_precompile(), get_units_per_second(Location::here()));
 
 			assert!(ok, "the call succeeds: {returned:?}");
 			assert_eq!(units(&returned), native_units_per_second());
@@ -196,7 +187,7 @@ fn foreign_location_from_a_transaction_leaves_no_writes() {
 		let before = snapshot();
 
 		let (ok, returned) =
-			evm_call(precompile_address(), get_units_per_second(foreign_location()));
+			evm_call(xcm_utils_precompile(), get_units_per_second(foreign_location()));
 
 		assert!(ok, "the call succeeds: {returned:?}");
 		assert_eq!(units(&returned), U256::from(FOREIGN_UNITS_PER_SECOND));
@@ -211,7 +202,7 @@ fn unregistered_location_reverts_and_leaves_no_writes() {
 		let before = snapshot();
 
 		let (ok, returned) = evm_call(
-			precompile_address(),
+			xcm_utils_precompile(),
 			get_units_per_second(Location::new(1, [Parachain(9999)])),
 		);
 
@@ -239,7 +230,7 @@ fn at_the_storage_transaction_limit_the_call_reverts_and_leaves_no_writes() {
 		let before = snapshot();
 
 		let (ok, _) = nested(frame_support::storage::transactional::TRANSACTIONAL_LIMIT, || {
-			evm_call(precompile_address(), get_units_per_second(Location::here()))
+			evm_call(xcm_utils_precompile(), get_units_per_second(Location::here()))
 		});
 
 		assert!(!ok, "the call reverts");
