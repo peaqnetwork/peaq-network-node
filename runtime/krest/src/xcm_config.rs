@@ -249,11 +249,22 @@ pub type PeaqXcmFungibleFeeHandler = XcmFungibleFeeHandler<
 // Make the wrapper for the BlockReward
 // Put here because NegativeImbalance::new is not implemented in the standard NegativeImbalance
 // trait
+//
+// The fee arrives as a fungible `Credit` and leaves as a `NegativeImbalance` of the same amount.
+// The `Credit` is forgotten rather than dropped: dropping it would lower total issuance by the fee
+// while BlockReward still pays the fee out, so the sum of balances would exceed total issuance by
+// every PEAQ-paid XCM fee. After the hand-over the `NegativeImbalance` is the only copy of the fee.
+// This is exact only because `Credit<AccountId, Balances>` and `NegativeImbalance` belong to the
+// same `Balances` instance and adjust the same `TotalIssuance`. polkadot-sdk stable2603 has
+// `UnsafeConstructorDestructor::forget_imbalance` for this (used in peaq-network-node commit
+// 9ddfdacd on the stable2603 branch); stable2503 does not.
 pub struct BlockRewardWrapper;
 impl OnUnbalanced<Credit<AccountId, Balances>> for BlockRewardWrapper {
 	fn on_unbalanceds(mut fees_then_tips: impl Iterator<Item = Credit<AccountId, Balances>>) {
 		if let Some(fees) = fees_then_tips.next() {
-			<BlockReward as OnUnbalanced<_>>::on_unbalanced(NegativeImbalance::new(fees.peek()));
+			let amount = fees.peek();
+			core::mem::forget(fees);
+			<BlockReward as OnUnbalanced<_>>::on_unbalanced(NegativeImbalance::new(amount));
 		}
 	}
 
@@ -512,4 +523,83 @@ impl pallet_message_queue::Config for Runtime {
 	type ServiceWeight = MessageQueueServiceWeight;
 
 	type IdleMaxServiceWeight = MessageQueueServiceWeight;
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use frame_support::traits::fungible::{Balanced, Inspect};
+
+	// Calls `BlockRewardWrapper` directly with a `Credit` like the one `UsingComponents` hands
+	// over. The fee must reach the block-reward sinks in full without changing total issuance.
+	#[test]
+	fn block_reward_wrapper_pays_fee_to_sinks_without_changing_issuance() {
+		sp_io::TestExternalities::default().execute_with(|| {
+			frame_system::Pallet::<Runtime>::set_block_number(1);
+			let sinks = <Runtime as pallet_block_reward::Config>::MigrationSinks::get();
+			let sink_accounts: Vec<AccountId> = sinks
+				.iter()
+				.map(|sink| pallet_block_reward::Pallet::<Runtime>::resolve(&sink.target))
+				.collect();
+			pallet_block_reward::Sinks::<Runtime>::put(
+				frame_support::BoundedVec::try_from(sinks).unwrap(),
+			);
+			let issuance = || <Balances as Inspect<AccountId>>::total_issuance();
+			let sinks_total = || {
+				sink_accounts
+					.iter()
+					.map(<Balances as Inspect<AccountId>>::balance)
+					.sum::<Balance>()
+			};
+
+			// 70/30 does not split this evenly, so the last sink takes a remainder.
+			let fee: Balance = 1_000_000_000_000_007;
+			let credit = <Balances as Balanced<AccountId>>::issue(fee);
+			let (t1, sinks_before) = (issuance(), sinks_total());
+
+			BlockRewardWrapper::on_unbalanced(credit);
+
+			let (t2, sinks_after) = (issuance(), sinks_total());
+			assert_eq!(
+				t2,
+				t1,
+				"total issuance changed: T1={t1} T2={t2} fee={fee} T2-T1={} sinks received={}",
+				t2 as i128 - t1 as i128,
+				sinks_after - sinks_before
+			);
+			assert_eq!(sinks_after - sinks_before, fee, "the sinks together must receive the fee");
+		});
+	}
+
+	// With no block-reward sinks BlockReward burns the fee. The wrapper must not burn it a second
+	// time: total issuance falls by exactly the fee.
+	#[test]
+	fn block_reward_wrapper_burns_fee_once_when_there_are_no_sinks() {
+		sp_io::TestExternalities::default().execute_with(|| {
+			frame_system::Pallet::<Runtime>::set_block_number(1);
+			pallet_block_reward::Sinks::<Runtime>::put(frame_support::BoundedVec::<
+				pallet_block_reward::Sink,
+				<Runtime as pallet_block_reward::Config>::MaxSinks,
+			>::default());
+			let issuance = || <Balances as Inspect<AccountId>>::total_issuance();
+
+			let fee: Balance = 1_000_000_000_000_007;
+			// Issuance well above the fee, so a drop of 2 x fee would show instead of saturating.
+			let holder: AccountId = [7u8; 32].into();
+			let funds = <Balances as Balanced<AccountId>>::issue(10 * fee);
+			assert!(<Balances as Balanced<AccountId>>::resolve(&holder, funds).is_ok());
+			let credit = <Balances as Balanced<AccountId>>::issue(fee);
+			let t1 = issuance();
+
+			BlockRewardWrapper::on_unbalanced(credit);
+
+			let t2 = issuance();
+			assert_eq!(
+				t1 - t2,
+				fee,
+				"the fee must be burned once: T1={t1} T2={t2} fee={fee} T2-T1={}",
+				t2 as i128 - t1 as i128
+			);
+		});
+	}
 }
