@@ -86,6 +86,11 @@ pub fn evm_call(source: H160, target: H160, input: Vec<u8>) -> (bool, Vec<u8>) {
 	(info.exit_reason.is_succeed(), info.value)
 }
 
+/// Like `evm_call`, but returns the whole result (logs and used gas included).
+pub fn evm_call_result(source: H160, target: H160, input: Vec<u8>) -> CallInfo {
+	evm_call_info(source, target, input, None)
+}
+
 /// Like `evm_call`, but with a weight limit and a proof size base cost of zero, so the result's
 /// `weight_info.proof_size_usage` is the proof size the call recorded.
 pub fn evm_call_recording_proof_size(source: H160, target: H160, input: Vec<u8>) -> CallInfo {
