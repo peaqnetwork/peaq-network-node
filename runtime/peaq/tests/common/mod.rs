@@ -73,7 +73,8 @@ pub fn new_ext() -> sp_io::TestExternalities {
 	ext
 }
 
-const GAS: u64 = 1_000_000;
+/// Gas limit of every EVM call made by these helpers.
+pub const GAS: u64 = 1_000_000;
 
 pub fn evm_account(address: H160) -> AccountId {
 	<Runtime as pallet_evm::Config>::AddressMapping::into_account_id(address)

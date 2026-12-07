@@ -114,12 +114,10 @@ pub type PeaqPrecompiles<R> = PrecompileSetBuilder<
 				PrecompileAt<
 					AddressU64<2053>,
 					BatchPrecompile<R>,
-					(
-						// One level only: a Batch subcall cannot run Batch again.
-						SubcallWithMaxNesting<0>,
-						// Batch is the only precompile allowed to call Batch.
-						CallableByPrecompile<OnlyFrom<AddressU64<2053>>>,
-					),
+					// One level only: a Batch subcall cannot run Batch again. Subcalls keep the
+					// original caller, so this nesting limit is the check that stops it. No
+					// precompile may call Batch (default, no CallableByPrecompile).
+					SubcallWithMaxNesting<0>,
 				>,
 				PrecompileAt<
 					AddressU64<2054>,
