@@ -3,6 +3,7 @@
 use cumulus_primitives_core::{AggregateMessageOrigin, ParaId};
 use frame_support::{
 	assert_noop, assert_ok,
+	dispatch::GetDispatchInfo,
 	traits::{Contains, Hooks, PalletInfo, QueuePausedQuery},
 	weights::Weight,
 };
@@ -499,6 +500,49 @@ fn multisig_cannot_bypass_safe_mode() {
 			.dispatch(RuntimeOrigin::signed(charlie()))
 			.unwrap_err();
 		assert_eq!(err.error, pallet_sudo::Error::<Runtime>::RequireSudo.into());
+	});
+}
+
+/// Runs `call` as `Sudo.sudo` through a 2-of-3 multisig of alice, bob and charlie:
+/// alice opens it, bob approves and executes it.
+fn sudo_via_multisig(call: RuntimeCall) {
+	let sudo_call = RuntimeCall::Sudo(pallet_sudo::Call::sudo { call: Box::new(call) });
+	let max_weight = sudo_call.get_dispatch_info().call_weight;
+	let as_multi = |maybe_timepoint, other_signatories| {
+		RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+			threshold: 2,
+			other_signatories,
+			maybe_timepoint,
+			call: Box::new(sudo_call.clone()),
+			max_weight,
+		})
+	};
+
+	assert_ok!(as_multi(None, vec![bob(), charlie()]).dispatch(RuntimeOrigin::signed(alice())));
+	// Both approvals land in the same block, so the opening timepoint is the current one.
+	let timepoint = pallet_multisig::Pallet::<Runtime>::timepoint();
+	assert_ok!(
+		as_multi(Some(timepoint), vec![alice(), charlie()]).dispatch(RuntimeOrigin::signed(bob()))
+	);
+}
+
+// AC7 + AC10 on the live setup, where the sudo key is a multisig.
+#[test]
+fn sudo_multisig_can_enter_and_exit_safe_mode() {
+	new_test_ext().execute_with(|| {
+		let multisig =
+			pallet_multisig::Pallet::<Runtime>::multi_account_id(&[alice(), bob(), charlie()], 2);
+		assert_ok!(pallet_sudo::Pallet::<Runtime>::set_key(
+			RuntimeOrigin::signed(alice()),
+			MultiAddress::Id(multisig),
+		));
+
+		sudo_via_multisig(RuntimeCall::SafeMode(pallet_safe_mode::Call::force_enter {}));
+		assert_eq!(pallet_safe_mode::EnteredUntil::<Runtime>::get(), Some(1 + ENTER_BLOCKS));
+
+		// Every signer's call now goes through the safe mode filter.
+		sudo_via_multisig(RuntimeCall::SafeMode(pallet_safe_mode::Call::force_exit {}));
+		assert_eq!(pallet_safe_mode::EnteredUntil::<Runtime>::get(), None);
 	});
 }
 
