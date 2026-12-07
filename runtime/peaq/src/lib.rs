@@ -318,6 +318,13 @@ impl Contains<RuntimeCall> for BaseFilter {
 			RuntimeCall::PolkadotXcm(pallet_xcm::Call::transfer_assets_using_type_and_then {
 				..
 			}) => false,
+			// EVM transactions go through `Ethereum::transact`, which limits the proof size that
+			// precompiles record for their storage reads; these calls run without that limit.
+			RuntimeCall::EVM(
+				pallet_evm::Call::call { .. } |
+				pallet_evm::Call::create { .. } |
+				pallet_evm::Call::create2 { .. },
+			) => false,
 			// The ink! module decodes XCM messages and runtime calls from contract memory before
 			// any filter, without the size limit of the XCM precompile. It stays closed until it
 			// is needed.

@@ -294,6 +294,13 @@ impl Contains<RuntimeCall> for BaseFilter {
 			RuntimeCall::PolkadotXcm(pallet_xcm::Call::transfer_assets_using_type_and_then {
 				..
 			}) => false,
+			// EVM transactions go through `Ethereum::transact`, which limits the proof size that
+			// precompiles record for their storage reads; these calls run without that limit.
+			RuntimeCall::EVM(
+				pallet_evm::Call::call { .. } |
+				pallet_evm::Call::create { .. } |
+				pallet_evm::Call::create2 { .. },
+			) => false,
 			// The ink! module decodes XCM messages and runtime calls from contract memory before
 			// any filter, without the size limit of the XCM precompile. It stays closed until it
 			// is needed.
@@ -2346,4 +2353,55 @@ impl EVMAddressToAssetId<StorageAssetId> for Runtime {
 
 impl cumulus_pallet_weight_reclaim::Config for Runtime {
 	type WeightInfo = ();
+}
+
+#[cfg(test)]
+mod evm_call_filter_tests {
+	use super::*;
+
+	#[test]
+	fn evm_call_create_and_create2_are_filtered() {
+		let source = sp_core::H160::repeat_byte(0x11);
+		let calls = [
+			pallet_evm::Call::call {
+				source,
+				target: sp_core::H160::from_low_u64_be(2050),
+				input: vec![],
+				value: sp_core::U256::zero(),
+				gas_limit: 1_000_000,
+				max_fee_per_gas: sp_core::U256::zero(),
+				max_priority_fee_per_gas: None,
+				nonce: None,
+				access_list: vec![],
+			},
+			pallet_evm::Call::create {
+				source,
+				init: vec![],
+				value: sp_core::U256::zero(),
+				gas_limit: 1_000_000,
+				max_fee_per_gas: sp_core::U256::zero(),
+				max_priority_fee_per_gas: None,
+				nonce: None,
+				access_list: vec![],
+			},
+			pallet_evm::Call::create2 {
+				source,
+				init: vec![],
+				salt: sp_core::H256::zero(),
+				value: sp_core::U256::zero(),
+				gas_limit: 1_000_000,
+				max_fee_per_gas: sp_core::U256::zero(),
+				max_priority_fee_per_gas: None,
+				nonce: None,
+				access_list: vec![],
+			},
+		];
+		for call in calls {
+			let call = RuntimeCall::EVM(call);
+			assert!(!BaseFilter::contains(&call), "{call:?} passes the filter");
+		}
+
+		let withdraw = RuntimeCall::EVM(pallet_evm::Call::withdraw { address: source, value: 1 });
+		assert!(BaseFilter::contains(&withdraw));
+	}
 }
