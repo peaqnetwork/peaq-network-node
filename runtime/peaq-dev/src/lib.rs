@@ -295,6 +295,10 @@ impl Contains<RuntimeCall> for BaseFilter {
 			RuntimeCall::PolkadotXcm(pallet_xcm::Call::transfer_assets_using_type_and_then {
 				..
 			}) => false,
+			// The ink! module decodes XCM messages and runtime calls from contract memory before
+			// any filter, without the size limit of the XCM precompile. It stays closed until it
+			// is needed.
+			RuntimeCall::Contracts(..) => false,
 			// These modules are not allowed to be called by transactions:
 			// To leave collator just shutdown it, next session funds will be released
 			// Other modules should works:

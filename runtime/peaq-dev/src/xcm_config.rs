@@ -298,7 +298,58 @@ pub type Barrier = TrailingSetTopicAsId<(
 	>,
 )>;
 
-pub type Weigher = FixedWeightBounds<UnitWeightCost, RuntimeCall, MaxInstructions>;
+parameter_types! {
+	/// Most bytes that the encoded calls of all `Transact` instructions of one XCM program may
+	/// have together. Programs nested in `SetErrorHandler`, `SetAppendix` and
+	/// `ExecuteWithOrigin` count too.
+	pub const MaxTransactCallBytes: u32 = 4096;
+}
+
+/// Encoded size of the calls of all `Transact` instructions, nested programs included.
+///
+/// Nothing is decoded here: a `DoubleEncoded` call encodes as its bytes behind a compact
+/// length, so the result is the length of the call plus 1 to 5 bytes per `Transact`.
+fn transact_call_bytes<Call>(instructions: &[Instruction<Call>]) -> usize {
+	instructions.iter().fold(0usize, |sum, instruction| {
+		sum.saturating_add(match instruction {
+			Transact { call, .. } => parity_scale_codec::Encode::encoded_size(call),
+			SetErrorHandler(xcm) | SetAppendix(xcm) | ExecuteWithOrigin { xcm, .. } =>
+				transact_call_bytes(&xcm.0),
+			_ => 0,
+		})
+	})
+}
+
+/// Weigher that refuses a program whose `Transact` calls are together longer than `MaxBytes`,
+/// before the inner weigher runs.
+///
+/// The inner weigher decodes every `Transact` call to read its weight, and it runs before the
+/// barrier. The call is bytes that the sender chose, and the XCM decoder of the pinned SDK
+/// does not bound the instructions of a message nested in it (it counts them in a `u8`), so
+/// the length of the calls is bounded here.
+pub struct BoundedTransactWeigher<Inner, MaxBytes>(PhantomData<(Inner, MaxBytes)>);
+impl<Call, Inner: xcm_executor::traits::WeightBounds<Call>, MaxBytes: Get<u32>>
+	xcm_executor::traits::WeightBounds<Call> for BoundedTransactWeigher<Inner, MaxBytes>
+{
+	fn weight(message: &mut Xcm<Call>) -> Result<Weight, ()> {
+		if transact_call_bytes(&message.0) > MaxBytes::get() as usize {
+			return Err(())
+		}
+		Inner::weight(message)
+	}
+
+	fn instr_weight(instruction: &mut Instruction<Call>) -> Result<Weight, ()> {
+		if transact_call_bytes(core::slice::from_ref(instruction)) > MaxBytes::get() as usize {
+			return Err(())
+		}
+		Inner::instr_weight(instruction)
+	}
+}
+
+pub type Weigher = BoundedTransactWeigher<
+	FixedWeightBounds<UnitWeightCost, RuntimeCall, MaxInstructions>,
+	MaxTransactCallBytes,
+>;
 
 pub struct XcmConfig;
 
@@ -528,6 +579,33 @@ parameter_types! {
 		Perbill::from_percent(25) * RuntimeBlockWeights::get().max_block;
 }
 
+parameter_types! {
+	/// Longest XCM message, in bytes, that the message queue hands to the XCM executor.
+	pub const MaxXcmMessageBytes: u32 = 8192;
+}
+
+/// Message processor that refuses a message longer than `MaxBytes` before anything of it is
+/// decoded. The message queue drops such a message as a permanent error
+/// (`ProcessingFailed` with `Unsupported`).
+pub struct BoundedLengthProcessor<Inner, MaxBytes>(PhantomData<(Inner, MaxBytes)>);
+impl<Inner: frame_support::traits::ProcessMessage, MaxBytes: Get<u32>>
+	frame_support::traits::ProcessMessage for BoundedLengthProcessor<Inner, MaxBytes>
+{
+	type Origin = Inner::Origin;
+
+	fn process_message(
+		message: &[u8],
+		origin: Self::Origin,
+		meter: &mut sp_weights::WeightMeter,
+		id: &mut [u8; 32],
+	) -> Result<bool, frame_support::traits::ProcessMessageError> {
+		if message.len() > MaxBytes::get() as usize {
+			return Err(frame_support::traits::ProcessMessageError::Unsupported)
+		}
+		Inner::process_message(message, origin, meter, id)
+	}
+}
+
 impl pallet_message_queue::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
 	#[cfg(feature = "runtime-benchmarks")]
@@ -535,10 +613,13 @@ impl pallet_message_queue::Config for Runtime {
 		cumulus_primitives_core::AggregateMessageOrigin,
 	>;
 	#[cfg(not(feature = "runtime-benchmarks"))]
-	type MessageProcessor = xcm_builder::ProcessXcmMessage<
-		AggregateMessageOrigin,
-		xcm_executor::XcmExecutor<XcmConfig>,
-		RuntimeCall,
+	type MessageProcessor = BoundedLengthProcessor<
+		xcm_builder::ProcessXcmMessage<
+			AggregateMessageOrigin,
+			xcm_executor::XcmExecutor<XcmConfig>,
+			RuntimeCall,
+		>,
+		MaxXcmMessageBytes,
 	>;
 	type Size = u32;
 	type HeapSize = MessageQueueHeapSize;
@@ -765,5 +846,70 @@ mod tests {
 				Err(pallet_xcm::Error::<Runtime>::Filtered.into())
 			);
 		});
+	}
+
+	// The message queue drops a message longer than 8,192 bytes before it decodes anything.
+	#[test]
+	fn message_queue_refuses_a_message_over_8192_bytes() {
+		use frame_support::traits::{ProcessMessage, ProcessMessageError};
+		sp_io::TestExternalities::default().execute_with(|| {
+			let process = |message: &[u8]| {
+				let mut meter = sp_weights::WeightMeter::with_limit(Weight::MAX);
+				<<Runtime as pallet_message_queue::Config>::MessageProcessor as ProcessMessage>::process_message(
+					message,
+					AggregateMessageOrigin::Parent,
+					&mut meter,
+					&mut [0u8; 32],
+				)
+			};
+			assert_eq!(process(&[0xff; 8193]), Err(ProcessMessageError::Unsupported));
+			assert_eq!(process(&[0xff; 8192]), Err(ProcessMessageError::Corrupt));
+		});
+	}
+
+	// The weigher refuses a program whose `Transact` calls are together longer than 4,096 bytes,
+	// nested programs included.
+	#[test]
+	fn weigher_refuses_transact_calls_over_4096_bytes() {
+		use xcm_executor::traits::WeightBounds;
+		let transact = |size: usize| -> Instruction<RuntimeCall> {
+			let call = (0..size)
+				.map(|n| RuntimeCall::System(frame_system::Call::remark { remark: vec![0; n] }))
+				.find(|call| {
+					let transact: Instruction<RuntimeCall> = Transact {
+						origin_kind: OriginKind::SovereignAccount,
+						fallback_max_weight: None,
+						call: call.encode().into(),
+					};
+					transact_call_bytes(&[transact]) == size
+				})
+				.expect("some remark length hits the size");
+			Transact {
+				origin_kind: OriginKind::SovereignAccount,
+				fallback_max_weight: None,
+				call: call.encode().into(),
+			}
+		};
+		sp_io::TestExternalities::default().execute_with(|| {
+			let weigh = |message: Vec<Instruction<RuntimeCall>>| {
+				<Weigher as WeightBounds<RuntimeCall>>::weight(&mut Xcm(message))
+			};
+			assert!(weigh(vec![transact(4096)]).is_ok());
+			assert_eq!(weigh(vec![transact(4097)]), Err(()));
+			assert_eq!(weigh(vec![transact(2049), transact(2049)]), Err(()));
+			assert_eq!(weigh(vec![SetAppendix(Xcm(vec![transact(4097)]))]), Err(()));
+		});
+	}
+
+	// Signed origins cannot call the ink! contracts module.
+	#[test]
+	fn contracts_calls_are_filtered() {
+		use frame_support::traits::Contains;
+		let call = RuntimeCall::Contracts(pallet_contracts::Call::upload_code {
+			code: vec![],
+			storage_deposit_limit: None,
+			determinism: pallet_contracts::Determinism::Enforced,
+		});
+		assert!(!crate::BaseFilter::contains(&call));
 	}
 }
