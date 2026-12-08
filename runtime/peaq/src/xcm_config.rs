@@ -9,8 +9,8 @@ use cumulus_primitives_core::{AggregateMessageOrigin, ParaId};
 use frame_support::{
 	parameter_types,
 	traits::{
-		fungible::Credit, fungibles, Contains, Everything, Imbalance, Nothing, OnUnbalanced,
-		TransformOrigin,
+		fungible::Credit, fungibles, Contains, Equals, Everything, Imbalance, Nothing,
+		OnUnbalanced, TransformOrigin,
 	},
 };
 use frame_system::EnsureRoot;
@@ -22,7 +22,7 @@ use parachains_common::{
 	xcm_config::ParentRelayOrSiblingParachains,
 };
 use polkadot_parachain::primitives::Sibling;
-use polkadot_runtime_common::xcm_sender::NoPriceForMessageDelivery;
+use polkadot_runtime_common::xcm_sender::{ExponentialPrice, NoPriceForMessageDelivery};
 use runtime_common::{AccountIdToLocation, FixedRateOfForeignAsset};
 use sp_runtime::{
 	traits::{ConstU32, Convert, MaybeEquivalence},
@@ -325,8 +325,11 @@ impl xcm_executor::Config for XcmConfig {
 	type MaxAssetsIntoHolding = ConstU32<64>;
 	type AssetLocker = ();
 	type AssetExchanger = ();
+	// Only Root sends without paying a delivery fee: it has no account to pay from. Asset Hub also
+	// waives the relay chain and system parachains; here they pay like any other origin, from the
+	// assets their message holds.
 	type FeeManager = XcmFeeManagerFromComponents<
-		(),
+		Equals<RootLocation>,
 		SendXcmFeeToAccount<Self::AssetTransactor, TreasuryAccount>,
 	>;
 	type MessageExporter = ();
@@ -347,11 +350,31 @@ impl xcm_executor::Config for XcmConfig {
 /// (`ExecuteXcmOrigin`); raw sends (`SendXcmOrigin`) do not accept it.
 pub type LocalOriginToLocation = SignedToAccountId32<RuntimeOrigin, AccountId, RelayNetwork>;
 
+/// Units of the relay chain token, as Polkadot defines them (DOT, 10 decimals). Not the same as the
+/// runtime's `CENTS` and `MILLICENTS`, which are PEAQ amounts.
+const RELAY_UNITS: Balance = 10_000_000_000;
+const RELAY_CENTS: Balance = RELAY_UNITS / 100;
+const RELAY_MILLICENTS: Balance = RELAY_CENTS / 1_000;
+
+parameter_types! {
+	/// Delivery fees to the relay chain are paid in the relay chain token.
+	pub const FeeAssetId: AssetId = AssetId(Location::parent());
+	/// Same as Polkadot Asset Hub charges for a message to the relay chain.
+	pub const ToParentBaseDeliveryFee: u128 = 3 * RELAY_CENTS;
+	pub const ToParentByteFee: u128 = RELAY_MILLICENTS / 2;
+	pub const RootLocation: Location = Location::here();
+}
+
+/// The price of a message to the relay chain.
+pub type PriceForParentDelivery =
+	ExponentialPrice<FeeAssetId, ToParentBaseDeliveryFee, ToParentByteFee, ParachainSystem>;
+
 /// The means for routing XCM messages which are not for local execution into the right message
 /// queues.
 pub type XcmRouter = (
-	// Two routers - use UMP to communicate with the relay chain:
-	cumulus_primitives_utility::ParentAsUmp<ParachainSystem, PolkadotXcm, ()>,
+	// Two routers - use UMP to communicate with the relay chain. The delivery fee rises while the
+	// upward queue is backed up:
+	cumulus_primitives_utility::ParentAsUmp<ParachainSystem, PolkadotXcm, PriceForParentDelivery>,
 	// ..and XCMP to communicate with the sibling chains.
 	XcmpQueue,
 );

@@ -9,8 +9,8 @@ use cumulus_primitives_core::{AggregateMessageOrigin, ParaId};
 use frame_support::{
 	parameter_types,
 	traits::{
-		fungible::Credit, fungibles, Contains, Everything, Imbalance, Nothing, OnUnbalanced,
-		TransformOrigin,
+		fungible::Credit, fungibles, Contains, Equals, Everything, Imbalance, Nothing,
+		OnUnbalanced, TransformOrigin,
 	},
 };
 use frame_system::EnsureRoot;
@@ -22,7 +22,7 @@ use parachains_common::{
 	xcm_config::ParentRelayOrSiblingParachains,
 };
 use polkadot_parachain::primitives::Sibling;
-use polkadot_runtime_common::xcm_sender::NoPriceForMessageDelivery;
+use polkadot_runtime_common::xcm_sender::{ExponentialPrice, NoPriceForMessageDelivery};
 use runtime_common::{AccountIdToLocation, FixedRateOfForeignAsset};
 use sp_runtime::{
 	traits::{ConstU32, Convert, MaybeEquivalence},
@@ -322,8 +322,11 @@ impl xcm_executor::Config for XcmConfig {
 	type MaxAssetsIntoHolding = ConstU32<64>;
 	type AssetLocker = ();
 	type AssetExchanger = ();
+	// Only Root sends without paying a delivery fee: it has no account to pay from. Asset Hub also
+	// waives the relay chain and system parachains; here they pay like any other origin, from the
+	// assets their message holds.
 	type FeeManager = XcmFeeManagerFromComponents<
-		(),
+		Equals<RootLocation>,
 		SendXcmFeeToAccount<Self::AssetTransactor, TreasuryAccount>,
 	>;
 	type MessageExporter = ();
@@ -344,11 +347,31 @@ impl xcm_executor::Config for XcmConfig {
 /// (`ExecuteXcmOrigin`); raw sends (`SendXcmOrigin`) do not accept it.
 pub type LocalOriginToLocation = SignedToAccountId32<RuntimeOrigin, AccountId, RelayNetwork>;
 
+/// Units of the relay chain token, as Kusama defines them (KSM, 12 decimals). Not the same as the
+/// runtime's `CENTS` and `MILLICENTS`, which are amounts of the native token.
+const RELAY_UNITS: Balance = 1_000_000_000_000;
+const RELAY_CENTS: Balance = RELAY_UNITS / 30 / 100;
+const RELAY_MILLICENTS: Balance = RELAY_CENTS / 1_000;
+
+parameter_types! {
+	/// Delivery fees to the relay chain are paid in the relay chain token.
+	pub const FeeAssetId: AssetId = AssetId(Location::parent());
+	/// Same as Kusama Asset Hub charges for a message to the relay chain.
+	pub const ToParentBaseDeliveryFee: u128 = 3 * RELAY_CENTS;
+	pub const ToParentByteFee: u128 = RELAY_MILLICENTS;
+	pub const RootLocation: Location = Location::here();
+}
+
+/// The price of a message to the relay chain.
+pub type PriceForParentDelivery =
+	ExponentialPrice<FeeAssetId, ToParentBaseDeliveryFee, ToParentByteFee, ParachainSystem>;
+
 /// The means for routing XCM messages which are not for local execution into the right message
 /// queues.
 pub type XcmRouter = (
-	// Two routers - use UMP to communicate with the relay chain:
-	cumulus_primitives_utility::ParentAsUmp<ParachainSystem, PolkadotXcm, ()>,
+	// Two routers - use UMP to communicate with the relay chain. The delivery fee rises while the
+	// upward queue is backed up:
+	cumulus_primitives_utility::ParentAsUmp<ParachainSystem, PolkadotXcm, PriceForParentDelivery>,
 	// ..and XCMP to communicate with the sibling chains.
 	XcmpQueue,
 );
@@ -532,6 +555,57 @@ impl pallet_message_queue::Config for Runtime {
 mod tests {
 	use super::*;
 	use frame_support::traits::fungible::{Balanced, Inspect};
+	use parity_scale_codec::Encode;
+
+	// The router quotes delivery to the relay chain in the relay chain token: the base fee plus a
+	// fee per byte of the message.
+	#[test]
+	fn xcm_delivery_fee_to_the_relay_chain_is_quoted_in_the_relay_token() {
+		ext_with_xcm_version().execute_with(|| {
+			let msg = Xcm::<()>(vec![ClearOrigin]);
+			let fee = ToParentBaseDeliveryFee::get() +
+				msg.encoded_size() as u128 * ToParentByteFee::get();
+
+			let (_, price) =
+				<XcmRouter as SendXcm>::validate(&mut Some(Location::parent()), &mut Some(msg))
+					.unwrap();
+
+			// 3 KSM cents plus 2 bytes at 1 KSM millicent, in plancks.
+			assert_eq!(fee, 1_000_666_665);
+			assert_eq!(price, (Location::parent(), fee).into());
+		});
+	}
+
+	// Root has no account to pay a delivery fee from, so its sends are not charged.
+	#[test]
+	fn xcm_delivery_fee_is_not_charged_to_root() {
+		ext_with_xcm_version().execute_with(|| {
+			let result = PolkadotXcm::send(
+				RuntimeOrigin::root(),
+				Box::new(xcm::VersionedLocation::from(Location::parent())),
+				Box::new(xcm::VersionedXcm::from(Xcm(vec![ClearOrigin]))),
+			);
+
+			assert_eq!(result, Ok(()));
+			assert_eq!(
+				cumulus_pallet_parachain_system::PendingUpwardMessages::<Runtime>::get().len(),
+				1
+			);
+		});
+	}
+
+	/// Without a known XCM version for the relay chain the router refuses every message.
+	fn ext_with_xcm_version() -> sp_io::TestExternalities {
+		let mut ext = sp_io::TestExternalities::default();
+		ext.execute_with(|| {
+			PolkadotXcm::force_default_xcm_version(
+				RuntimeOrigin::root(),
+				Some(xcm::latest::VERSION),
+			)
+			.unwrap();
+		});
+		ext
+	}
 
 	// 70/30 does not split this evenly, so the last sink takes a remainder.
 	const FEE: Balance = 1_000_000_000_000_007;

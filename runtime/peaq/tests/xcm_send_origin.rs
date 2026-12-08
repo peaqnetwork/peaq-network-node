@@ -124,9 +124,11 @@ fn relay_token_transfer_to_the_relay_chain_still_works() {
 		.unwrap();
 
 		assert_eq!(pending_upward(), before + 1);
-		assert_eq!(
-			<Assets as fungibles::Inspect<AccountId>>::balance(RELAY_ASSET_ID, &alice),
-			9 * RELAY_AMOUNT
+		// Alice also pays the delivery fee on top of the amount; xcm_delivery_fee.rs checks its
+		// size.
+		assert!(
+			<Assets as fungibles::Inspect<AccountId>>::balance(RELAY_ASSET_ID, &alice) <
+				9 * RELAY_AMOUNT
 		);
 	});
 }
