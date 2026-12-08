@@ -148,6 +148,8 @@ pub mod benchmarking;
 pub(crate) mod mock;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod stake_freeze_tests;
 
 mod migrations;
 mod set;
@@ -2483,6 +2485,18 @@ pub mod pallet {
 			// Either set a new lock or potentially extend the existing one if amount
 			// exceeds the currently locked amount
 			T::Currency::extend_lock(STAKING_ID, who, amount, WithdrawReasons::all());
+
+			// `extend_lock` cannot report a failure. Read the freeze back and refuse the call when the
+			// tokens were not frozen. Every caller is a dispatchable, so the error rolls back the lock
+			// entry and the stake record.
+			ensure!(
+				<<T as pallet_balances::Config>::AccountStore as frame_support::traits::StoredMap<
+					T::AccountId,
+					pallet_balances::AccountData<<T as pallet_balances::Config>::Balance>,
+				>>::get(who)
+				.frozen >= amount.into(),
+				pallet_balances::Error::<T>::LiquidityRestrictions
+			);
 
 			Ok(unstaking_len)
 		}
