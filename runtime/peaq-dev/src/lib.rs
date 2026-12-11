@@ -12,7 +12,7 @@ use cumulus_pallet_parachain_system::RelayNumberMonotonicallyIncreases;
 use fp_rpc::TransactionStatus;
 use frame_system::{
 	limits::{BlockLength, BlockWeights},
-	EnsureRoot, EnsureRootWithSuccess, EnsureSigned, EnsureWithSuccess,
+	EnsureRoot, EnsureRootWithSuccess, EnsureSigned, EnsureSignedBy, EnsureWithSuccess,
 };
 
 use address_unification::{CallKillEVMLinkAccount, EVMAddressMapping};
@@ -76,7 +76,7 @@ pub use frame_support::{
 	parameter_types,
 	traits::{
 		AsEnsureOriginWithArg, ConstBool, ConstU128, ConstU32, ConstU64, Contains, Currency,
-		EitherOfDiverse, EnsureOrigin, ExistenceRequirement, FindAuthor, Imbalance,
+		EitherOf, EitherOfDiverse, EnsureOrigin, ExistenceRequirement, FindAuthor, Imbalance,
 		KeyOwnerProofSystem, Nothing, OnFinalize, OnUnbalanced, Randomness, StorageInfo,
 		WithdrawReasons,
 	},
@@ -306,6 +306,8 @@ impl Contains<RuntimeCall> for BaseFilter {
 			// any filter, without the size limit of the XCM precompile. It stays closed until it
 			// is needed.
 			RuntimeCall::Contracts(..) => false,
+			// A pause list member may only enter safe mode, not hand its place to another key.
+			RuntimeCall::SafeModePauseList(pallet_membership::Call::change_key { .. }) => false,
 			// These modules are not allowed to be called by transactions:
 			// To leave collator just shutdown it, next session funds will be released
 			// Other modules should works:
@@ -1174,6 +1176,7 @@ construct_runtime!(
 		Vesting: pallet_vesting = 50,
 		SafeMode: pallet_safe_mode = 51,
 		TxPause: pallet_tx_pause = 52,
+		SafeModePauseList: pallet_membership::<Instance1> = 53,
 
 		// Include the custom pallets
 		PeaqDid: peaq_pallet_did::{Pallet, Call, Storage, Event<T>} = 100,
@@ -2308,8 +2311,24 @@ impl Contains<pallet_tx_pause::RuntimeCallNameOf<Runtime>> for TxPauseWhiteliste
 }
 
 parameter_types! {
-	pub const SafeModeEnterDuration: BlockNumber = 3 * DAYS;
+	pub const SafeModeEnterDuration: BlockNumber = DAYS;
+	pub const SafeModePauseListEnterDuration: BlockNumber = 2 * HOURS;
 	pub const SafeModeExtendDuration: BlockNumber = DAYS;
+}
+
+/// Accounts that may enter safe mode on their own, for `SafeModePauseListEnterDuration`. They get
+/// no other right: extending, exiting and changing the list stay with root. Starts empty.
+impl pallet_membership::Config<pallet_membership::Instance1> for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type AddOrigin = EnsureRoot<AccountId>;
+	type RemoveOrigin = EnsureRoot<AccountId>;
+	type SwapOrigin = EnsureRoot<AccountId>;
+	type ResetOrigin = EnsureRoot<AccountId>;
+	type PrimeOrigin = EnsureRoot<AccountId>;
+	type MembershipInitialized = ();
+	type MembershipChanged = ();
+	type MaxMembers = ConstU32<16>;
+	type WeightInfo = pallet_membership::weights::SubstrateWeight<Runtime>;
 }
 
 impl pallet_safe_mode::Config for Runtime {
@@ -2322,7 +2341,14 @@ impl pallet_safe_mode::Config for Runtime {
 	type EnterDepositAmount = ();
 	type ExtendDuration = SafeModeExtendDuration;
 	type ExtendDepositAmount = ();
-	type ForceEnterOrigin = EnsureRootWithSuccess<AccountId, SafeModeEnterDuration>;
+	type ForceEnterOrigin = EitherOf<
+		EnsureRootWithSuccess<AccountId, SafeModeEnterDuration>,
+		EnsureWithSuccess<
+			EnsureSignedBy<SafeModePauseList, AccountId>,
+			AccountId,
+			SafeModePauseListEnterDuration,
+		>,
+	>;
 	type ForceExtendOrigin = EnsureRootWithSuccess<AccountId, SafeModeExtendDuration>;
 	type ForceExitOrigin = EnsureRoot<AccountId>;
 	type ForceDepositOrigin = EnsureRoot<AccountId>;

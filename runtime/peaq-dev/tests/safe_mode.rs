@@ -10,7 +10,7 @@ use frame_support::{
 use pallet_evm::AddressMapping;
 use peaq_dev_runtime::{
 	self as runtime, AccountId, Balances, Executive, Runtime, RuntimeCall, RuntimeEvent,
-	RuntimeOrigin, SafeMode, System, TxPause, UncheckedExtrinsic,
+	RuntimeOrigin, SafeMode, SafeModePauseList, System, TxPause, UncheckedExtrinsic,
 };
 use sp_core::{ecdsa, Pair, H160, H256, U256};
 use sp_runtime::{
@@ -18,8 +18,9 @@ use sp_runtime::{
 	BuildStorage, DispatchError, MultiAddress,
 };
 
-// Spec D2 values, written out on purpose so a config change has to update the spec too.
-const ENTER_BLOCKS: u32 = 43_200;
+// Spec D2 / D19 values, written out on purpose so a config change has to update the spec too.
+const ENTER_BLOCKS: u32 = 14_400;
+const PAUSE_LIST_ENTER_BLOCKS: u32 = 1_200;
 const EXTEND_BLOCKS: u32 = 14_400;
 
 fn alice() -> AccountId {
@@ -258,6 +259,7 @@ fn pallet_indices_are_stable() {
 		Vesting => 50,
 		SafeMode => 51,
 		TxPause => 52,
+		SafeModePauseList => 53,
 		PeaqDid => 100,
 		Transaction => 101,
 		Multisig => 102,
@@ -646,5 +648,67 @@ fn wrong_state_calls_change_nothing() {
 			TxPause::pause(RuntimeOrigin::root(), name),
 			pallet_tx_pause::Error::<Runtime>::IsPaused
 		);
+	});
+}
+
+fn pause_list() -> Vec<AccountId> {
+	pallet_membership::Members::<Runtime, pallet_membership::Instance1>::get().to_vec()
+}
+
+// AC18
+#[test]
+fn only_root_changes_the_pause_list() {
+	new_test_ext().execute_with(|| {
+		assert!(pause_list().is_empty());
+		assert_noop!(
+			SafeModePauseList::add_member(RuntimeOrigin::signed(alice()), MultiAddress::Id(bob())),
+			DispatchError::BadOrigin
+		);
+		assert_ok!(SafeModePauseList::add_member(RuntimeOrigin::root(), MultiAddress::Id(bob())));
+		assert_eq!(pause_list(), vec![bob()]);
+		assert_noop!(
+			SafeModePauseList::remove_member(RuntimeOrigin::signed(bob()), MultiAddress::Id(bob())),
+			DispatchError::BadOrigin
+		);
+
+		// change_key would let whoever holds a member's key move the place to a fresh key.
+		let change_key = RuntimeCall::SafeModePauseList(pallet_membership::Call::change_key {
+			new: MultiAddress::Id(charlie()),
+		});
+		assert!(!filter(&change_key));
+		let err = change_key.dispatch(RuntimeOrigin::signed(bob())).unwrap_err();
+		assert_eq!(err.error, frame_system::Error::<Runtime>::CallFiltered.into());
+		assert_eq!(pause_list(), vec![bob()]);
+	});
+}
+
+// AC19
+#[test]
+fn pause_list_member_can_only_enter() {
+	new_test_ext().execute_with(|| {
+		let member = || RuntimeOrigin::signed(bob());
+		assert_noop!(SafeMode::force_enter(member()), DispatchError::BadOrigin);
+		assert_ok!(SafeModePauseList::add_member(RuntimeOrigin::root(), MultiAddress::Id(bob())));
+
+		assert_ok!(SafeMode::force_enter(member()));
+		assert_eq!(
+			pallet_safe_mode::EnteredUntil::<Runtime>::get(),
+			Some(1 + PAUSE_LIST_ENTER_BLOCKS)
+		);
+		assert_noop!(SafeMode::force_enter(member()), pallet_safe_mode::Error::<Runtime>::Entered);
+		assert_noop!(SafeMode::force_extend(member()), DispatchError::BadOrigin);
+		assert_noop!(SafeMode::force_exit(member()), DispatchError::BadOrigin);
+		assert_noop!(
+			TxPause::pause(member(), call_name("Balances", "transfer_keep_alive")),
+			DispatchError::BadOrigin
+		);
+
+		// Root still manages the list during the pause, then ends it.
+		assert_ok!(RuntimeCall::SafeModePauseList(pallet_membership::Call::remove_member {
+			who: MultiAddress::Id(bob()),
+		})
+		.dispatch(RuntimeOrigin::root()));
+		assert_ok!(SafeMode::force_exit(RuntimeOrigin::root()));
+		assert_noop!(SafeMode::force_enter(member()), DispatchError::BadOrigin);
 	});
 }
