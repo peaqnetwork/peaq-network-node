@@ -650,7 +650,7 @@ fn wrong_state_calls_change_nothing() {
 }
 
 fn pause_list() -> Vec<AccountId> {
-	pallet_membership::Members::<Runtime, pallet_membership::Instance1>::get().to_vec()
+	SafeModePauseList::members().to_vec()
 }
 
 // AC18
@@ -716,10 +716,7 @@ fn pause_list_member_can_only_enter() {
 		);
 
 		// Root still manages the list during the pause, then ends it.
-		assert_ok!(RuntimeCall::SafeModePauseList(pallet_membership::Call::remove_member {
-			who: MultiAddress::Id(bob()),
-		})
-		.dispatch(RuntimeOrigin::root()));
+		assert_ok!(SafeModePauseList::remove_member(RuntimeOrigin::root(), MultiAddress::Id(bob())));
 		assert_ok!(SafeMode::force_exit(RuntimeOrigin::root()));
 		assert_noop!(SafeMode::force_enter(member()), DispatchError::BadOrigin);
 	});
