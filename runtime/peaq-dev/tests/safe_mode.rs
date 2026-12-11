@@ -670,6 +670,20 @@ fn only_root_changes_the_pause_list() {
 			SafeModePauseList::remove_member(RuntimeOrigin::signed(bob()), MultiAddress::Id(bob())),
 			DispatchError::BadOrigin
 		);
+		for call in [
+			pallet_membership::Call::swap_member {
+				remove: MultiAddress::Id(bob()),
+				add: MultiAddress::Id(charlie()),
+			},
+			pallet_membership::Call::reset_members { members: vec![charlie()] },
+			pallet_membership::Call::set_prime { who: MultiAddress::Id(bob()) },
+			pallet_membership::Call::clear_prime {},
+		] {
+			let err = RuntimeCall::SafeModePauseList(call)
+				.dispatch(RuntimeOrigin::signed(bob()))
+				.unwrap_err();
+			assert_eq!(err.error, DispatchError::BadOrigin);
+		}
 
 		// change_key would let whoever holds a member's key move the place to a fresh key.
 		let change_key = RuntimeCall::SafeModePauseList(pallet_membership::Call::change_key {
