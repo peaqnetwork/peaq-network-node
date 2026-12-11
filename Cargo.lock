@@ -10149,6 +10149,7 @@ dependencies = [
  "pallet-evm-precompile-xcm-utils",
  "pallet-evm-precompile-xtokens",
  "pallet-insecure-randomness-collective-flip",
+ "pallet-membership",
  "pallet-message-queue",
  "pallet-multisig",
  "pallet-preimage",
