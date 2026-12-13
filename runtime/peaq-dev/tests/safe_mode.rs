@@ -696,6 +696,44 @@ fn only_root_changes_the_pause_list() {
 	});
 }
 
+// AC18
+#[test]
+fn wrapped_change_key_is_still_filtered() {
+	new_test_ext().execute_with(|| {
+		// bob is a member and signs the batch; the multisig account is a member whose
+		// change_key is run by the multisig pallet.
+		let multisig = pallet_multisig::Pallet::<Runtime>::multi_account_id(&[alice(), bob()], 1);
+		assert_ok!(SafeModePauseList::reset_members(
+			RuntimeOrigin::root(),
+			vec![bob(), multisig]
+		));
+		let members = pause_list();
+		let change_key = || {
+			RuntimeCall::SafeModePauseList(pallet_membership::Call::change_key {
+				new: MultiAddress::Id(charlie()),
+			})
+		};
+		let filtered: DispatchError = frame_system::Error::<Runtime>::CallFiltered.into();
+
+		// batch reports an inner failure as an event and still returns Ok.
+		assert_ok!(RuntimeCall::Utility(pallet_utility::Call::batch { calls: vec![change_key()] })
+			.dispatch(RuntimeOrigin::signed(bob())));
+		System::assert_last_event(
+			pallet_utility::Event::BatchInterrupted { index: 0, error: filtered }.into(),
+		);
+
+		let err = RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+			other_signatories: vec![bob()],
+			call: Box::new(change_key()),
+		})
+		.dispatch(RuntimeOrigin::signed(alice()))
+		.unwrap_err();
+		assert_eq!(err.error, filtered);
+
+		assert_eq!(pause_list(), members);
+	});
+}
+
 // AC19
 #[test]
 fn pause_list_member_can_only_enter() {
