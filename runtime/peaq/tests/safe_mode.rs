@@ -810,3 +810,154 @@ fn pause_list_member_can_only_enter() {
 		assert_noop!(SafeMode::force_enter(member()), DispatchError::BadOrigin);
 	});
 }
+
+// Written out, not read from the runtime, so widening the whitelist has to change this test too.
+const EXCEPTED_PALLETS: [&str; 7] =
+	["System", "Timestamp", "ParachainSystem", "Sudo", "Multisig", "SafeMode", "TxPause"];
+
+/// The XCM calls whose arguments do not come out of `decodable_calls`.
+fn xcm_calls() -> Vec<RuntimeCall> {
+	use xcm::latest::{Asset, Assets, Location, WeightLimit};
+	let here = || Box::new(xcm::VersionedLocation::from(Location::here()));
+	let no_assets = || Box::new(xcm::VersionedAssets::from(Assets::new()));
+	let asset = || Box::new(xcm::VersionedAsset::from(Asset::from((Location::here(), 1u128))));
+	vec![
+		RuntimeCall::PolkadotXcm(pallet_xcm::Call::limited_reserve_transfer_assets {
+			dest: here(),
+			beneficiary: here(),
+			assets: no_assets(),
+			fee_asset_item: 0,
+			weight_limit: WeightLimit::Unlimited,
+		}),
+		RuntimeCall::PolkadotXcm(pallet_xcm::Call::limited_teleport_assets {
+			dest: here(),
+			beneficiary: here(),
+			assets: no_assets(),
+			fee_asset_item: 0,
+			weight_limit: WeightLimit::Unlimited,
+		}),
+		RuntimeCall::PolkadotXcm(pallet_xcm::Call::transfer_assets_using_type_and_then {
+			dest: here(),
+			assets: no_assets(),
+			assets_transfer_type: Box::new(xcm_executor::traits::TransferType::Teleport),
+			remote_fees_id: Box::new(xcm::VersionedAssetId::from(xcm::latest::AssetId(
+				Location::here(),
+			))),
+			fees_transfer_type: Box::new(xcm_executor::traits::TransferType::Teleport),
+			custom_xcm_on_dest: Box::new(xcm::VersionedXcm::from(xcm::latest::Xcm::<()>::new())),
+			weight_limit: WeightLimit::Unlimited,
+		}),
+		RuntimeCall::PolkadotXcm(pallet_xcm::Call::claim_assets {
+			assets: no_assets(),
+			beneficiary: here(),
+		}),
+		RuntimeCall::XTokens(orml_xtokens::Call::transfer_multiassets {
+			assets: no_assets(),
+			fee_item: 0,
+			dest: here(),
+			dest_weight_limit: WeightLimit::Unlimited,
+		}),
+		RuntimeCall::XTokens(orml_xtokens::Call::transfer_multiasset {
+			asset: asset(),
+			dest: here(),
+			dest_weight_limit: WeightLimit::Unlimited,
+		}),
+		RuntimeCall::XTokens(orml_xtokens::Call::transfer_multiasset_with_fee {
+			asset: asset(),
+			fee: asset(),
+			dest: here(),
+			dest_weight_limit: WeightLimit::Unlimited,
+		}),
+		RuntimeCall::XTokens(orml_xtokens::Call::transfer_multicurrencies {
+			currencies: vec![],
+			fee_item: 0,
+			dest: here(),
+			dest_weight_limit: WeightLimit::Unlimited,
+		}),
+	]
+}
+
+/// Every call that decodes from `[pallet index, call index]` followed by argument bytes. Zero
+/// bytes fill most arguments; the versioned XCM types have no variant 0, so the bytes of an
+/// empty latest-version location, asset list or location plus a zero byte are repeated instead.
+fn decodable_calls() -> Vec<RuntimeCall> {
+	use parity_scale_codec::{Decode, Encode};
+	let here = xcm::VersionedLocation::from(xcm::latest::Location::here()).encode();
+	let no_assets = xcm::VersionedAssets::from(xcm::latest::Assets::new()).encode();
+	let here_then_zero = [here.clone(), vec![0]].concat();
+	let fillers = [vec![0u8], here, no_assets, here_then_zero];
+	let mut calls = vec![];
+	for pallet in 0..=u8::MAX {
+		for call in 0..=u8::MAX {
+			for filler in &fillers {
+				let mut bytes = vec![pallet, call];
+				bytes.extend(filler.iter().copied().cycle().take(4096));
+				if let Ok(decoded) = RuntimeCall::decode(&mut &bytes[..]) {
+					calls.push(decoded);
+				}
+			}
+		}
+	}
+	calls
+}
+
+// R9a of the code red page: every call in the runtime is either in an excepted pallet or
+// refused in safe mode. The second half checks that no call was left out of the walk.
+#[test]
+fn every_runtime_call_is_excepted_or_refused_in_safe_mode() {
+	use frame_support::traits::GetCallMetadata;
+	new_test_ext().execute_with(|| {
+		let mut calls = decodable_calls();
+		calls.extend(xcm_calls());
+		calls.extend(safe_mode_blocked_calls());
+		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+
+		let mut walked = std::collections::BTreeSet::new();
+		for call in &calls {
+			let name = call.get_call_metadata();
+			let excepted = EXCEPTED_PALLETS.contains(&name.pallet_name);
+			assert_eq!(
+				safe_mode_filter(call),
+				excepted,
+				"{}.{} in safe mode",
+				name.pallet_name,
+				name.function_name
+			);
+			if !excepted {
+				assert!(
+					!filter(call),
+					"{}.{} passed BaseCallFilter",
+					name.pallet_name,
+					name.function_name
+				);
+			}
+			walked.insert((name.pallet_name, name.function_name));
+		}
+
+		let missing: Vec<_> = RuntimeCall::get_module_names()
+			.iter()
+			.flat_map(|pallet| {
+				RuntimeCall::get_call_names(pallet).iter().map(move |call| (*pallet, *call))
+			})
+			.filter(|name| !walked.contains(name))
+			.collect();
+		assert!(missing.is_empty(), "calls not walked: {missing:?}");
+	});
+}
+
+// The same walk for tx pause: only calls of the excepted pallets are unpausable.
+#[test]
+fn only_excepted_pallets_are_unpausable() {
+	use frame_support::traits::GetCallMetadata;
+	for pallet in RuntimeCall::get_module_names() {
+		for call in RuntimeCall::get_call_names(pallet) {
+			assert_eq!(
+				<peaq_runtime::TxPauseWhitelistedCalls as Contains<_>>::contains(&call_name(
+					pallet, call
+				)),
+				EXCEPTED_PALLETS.contains(pallet),
+				"{pallet}.{call}"
+			);
+		}
+	}
+}
