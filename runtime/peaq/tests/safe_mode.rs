@@ -732,6 +732,25 @@ fn wrapped_change_key_is_still_filtered() {
 	});
 }
 
+// AC18
+#[test]
+fn xcm_transact_cannot_carry_change_key() {
+	// Transact checks SafeCallFilter before it dispatches, so the call never reaches the base filter.
+	let change_key = RuntimeCall::SafeModePauseList(pallet_membership::Call::change_key {
+		new: MultiAddress::Id(charlie()),
+	});
+	for call in [
+		RuntimeCall::Utility(pallet_utility::Call::batch { calls: vec![change_key.clone()] }),
+		RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+			other_signatories: vec![bob()],
+			call: Box::new(change_key.clone()),
+		}),
+		change_key,
+	] {
+		assert!(!runtime::xcm_config::SafeCallFilter::contains(&call));
+	}
+}
+
 // AC19
 #[test]
 fn pause_list_member_can_only_enter() {
