@@ -53,6 +53,17 @@ fn filter(call: &RuntimeCall) -> bool {
 	<Runtime as frame_system::Config>::BaseCallFilter::contains(call)
 }
 
+// BaseFilter refuses some calls whatever the mode (Contracts, EVM call, create and create2), so
+// the combined filter cannot show what safe mode or tx pause does with them. These ask the
+// pallet alone.
+fn safe_mode_filter(call: &RuntimeCall) -> bool {
+	<SafeMode as Contains<RuntimeCall>>::contains(call)
+}
+
+fn tx_pause_filter(call: &RuntimeCall) -> bool {
+	<TxPause as Contains<RuntimeCall>>::contains(call)
+}
+
 fn remark() -> RuntimeCall {
 	RuntimeCall::System(frame_system::Call::remark { remark: vec![] })
 }
@@ -282,8 +293,11 @@ fn safe_mode_filters_everything_but_the_whitelist() {
 	new_test_ext().execute_with(|| {
 		let allowed = safe_mode_allowed_calls();
 		let blocked = safe_mode_blocked_calls();
-		for call in allowed.iter().chain(blocked.iter()) {
+		for call in &allowed {
 			assert!(filter(call), "should pass before safe mode: {call:?}");
+		}
+		for call in &blocked {
+			assert!(safe_mode_filter(call), "should pass before safe mode: {call:?}");
 		}
 
 		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
@@ -291,12 +305,16 @@ fn safe_mode_filters_everything_but_the_whitelist() {
 			assert!(filter(call), "should pass in safe mode: {call:?}");
 		}
 		for call in &blocked {
+			assert!(!safe_mode_filter(call), "should be blocked in safe mode: {call:?}");
 			assert!(!filter(call), "should be blocked in safe mode: {call:?}");
 		}
 
 		assert_ok!(SafeMode::force_exit(RuntimeOrigin::root()));
-		for call in allowed.iter().chain(blocked.iter()) {
+		for call in &allowed {
 			assert!(filter(call), "should pass after safe mode: {call:?}");
+		}
+		for call in &blocked {
+			assert!(safe_mode_filter(call), "should pass after safe mode: {call:?}");
 		}
 	});
 }
@@ -425,7 +443,7 @@ fn tx_pause_stops_only_paused_calls() {
 			assert_ok!(TxPause::pause(RuntimeOrigin::root(), call_name(pallet, call)));
 		}
 		for call in evm_calls() {
-			assert!(!filter(&call), "should be paused: {call:?}");
+			assert!(!tx_pause_filter(&call), "should be paused: {call:?}");
 		}
 		assert!(filter(&transfer_keep_alive(bob())));
 
