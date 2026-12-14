@@ -726,10 +726,7 @@ fn wrapped_change_key_is_still_filtered() {
 		// bob is a member and signs the batch; the multisig account is a member whose
 		// change_key is run by the multisig pallet.
 		let multisig = pallet_multisig::Pallet::<Runtime>::multi_account_id(&[alice(), bob()], 1);
-		assert_ok!(SafeModePauseList::reset_members(
-			RuntimeOrigin::root(),
-			vec![bob(), multisig]
-		));
+		assert_ok!(SafeModePauseList::reset_members(RuntimeOrigin::root(), vec![bob(), multisig]));
 		let members = pause_list();
 		let filtered: DispatchError = frame_system::Error::<Runtime>::CallFiltered.into();
 
@@ -807,7 +804,10 @@ fn pause_list_member_can_only_enter() {
 		);
 
 		// Root still manages the list during the pause, then ends it.
-		assert_ok!(SafeModePauseList::remove_member(RuntimeOrigin::root(), MultiAddress::Id(bob())));
+		assert_ok!(SafeModePauseList::remove_member(
+			RuntimeOrigin::root(),
+			MultiAddress::Id(bob())
+		));
 		assert_ok!(SafeMode::force_exit(RuntimeOrigin::root()));
 		assert_noop!(SafeMode::force_enter(member()), DispatchError::BadOrigin);
 	});
