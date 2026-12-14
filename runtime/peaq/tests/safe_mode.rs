@@ -877,9 +877,10 @@ fn xcm_calls() -> Vec<RuntimeCall> {
 	]
 }
 
-/// Every call that decodes from `[pallet index, call index]` followed by argument bytes. Zero
-/// bytes fill most arguments; the versioned XCM types have no variant 0, so the bytes of an
-/// empty latest-version location, asset list or location plus a zero byte are repeated instead.
+/// Every call that decodes from `[pallet index, call index]` followed by one of four filler
+/// patterns. Zero bytes fill most arguments. The versioned XCM types have no variant 0, so the
+/// other patterns repeat the encoding of `Location::here()`, of an empty asset list, or of
+/// `Location::here()` followed by a zero byte.
 fn decodable_calls() -> Vec<RuntimeCall> {
 	use parity_scale_codec::{Decode, Encode};
 	let here = xcm::VersionedLocation::from(xcm::latest::Location::here()).encode();
@@ -901,8 +902,10 @@ fn decodable_calls() -> Vec<RuntimeCall> {
 	calls
 }
 
-// R9a of the code red page: every call in the runtime is either in an excepted pallet or
-// refused in safe mode. The second half checks that no call was left out of the walk.
+// Every call in the runtime is either in an excepted pallet or refused in safe mode. The second
+// half checks that no call was left out of the walk. One value is checked per call, which is
+// enough while `SafeModeWhitelistedCalls` decides by pallet name only; a whitelist that looks at
+// call arguments would need values chosen per argument.
 #[test]
 fn every_runtime_call_is_excepted_or_refused_in_safe_mode() {
 	use frame_support::traits::GetCallMetadata;
@@ -945,9 +948,10 @@ fn every_runtime_call_is_excepted_or_refused_in_safe_mode() {
 	});
 }
 
-// The same walk for tx pause: only calls of the excepted pallets are unpausable.
+// The same walk for tx pause: its whitelist holds exactly the calls of the excepted pallets.
+// `whitelisted_pallets_cannot_be_paused` covers `TxPause::pause` itself.
 #[test]
-fn only_excepted_pallets_are_unpausable() {
+fn tx_pause_whitelist_is_exactly_the_excepted_pallets() {
 	use frame_support::traits::GetCallMetadata;
 	for pallet in RuntimeCall::get_module_names() {
 		for call in RuntimeCall::get_call_names(pallet) {
