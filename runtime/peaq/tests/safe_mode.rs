@@ -886,15 +886,19 @@ fn decodable_calls() -> Vec<RuntimeCall> {
 	let here = xcm::VersionedLocation::from(xcm::latest::Location::here()).encode();
 	let no_assets = xcm::VersionedAssets::from(xcm::latest::Assets::new()).encode();
 	let here_then_zero = [here.clone(), vec![0]].concat();
-	let fillers = [vec![0u8], here, no_assets, here_then_zero];
+	let mut buffers: Vec<Vec<u8>> = [vec![0u8], here, no_assets, here_then_zero]
+		.iter()
+		.map(|filler| [vec![0, 0], filler.iter().copied().cycle().take(4096).collect()].concat())
+		.collect();
 	let mut calls = vec![];
 	for pallet in 0..=u8::MAX {
 		for call in 0..=u8::MAX {
-			for filler in &fillers {
-				let mut bytes = vec![pallet, call];
-				bytes.extend(filler.iter().copied().cycle().take(4096));
+			for bytes in &mut buffers {
+				bytes[0] = pallet;
+				bytes[1] = call;
 				if let Ok(decoded) = RuntimeCall::decode(&mut &bytes[..]) {
 					calls.push(decoded);
+					break;
 				}
 			}
 		}
