@@ -108,7 +108,7 @@ impl frame_system::Config for Test {
 	type SingleBlockMigrations = ();
 }
 parameter_types! {
-	pub const ExistentialDeposit: Balance = 1;
+	pub static ExistentialDeposit: Balance = 1;
 }
 
 impl pallet_balances::Config for Test {
