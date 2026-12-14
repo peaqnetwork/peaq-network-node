@@ -57,6 +57,13 @@ fn remark() -> RuntimeCall {
 	RuntimeCall::System(frame_system::Call::remark { remark: vec![] })
 }
 
+/// The call that would let whoever holds a pause list key move the place to a fresh key.
+fn change_key() -> RuntimeCall {
+	RuntimeCall::SafeModePauseList(pallet_membership::Call::change_key {
+		new: MultiAddress::Id(charlie()),
+	})
+}
+
 fn transfer_keep_alive(to: AccountId) -> RuntimeCall {
 	RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
 		dest: MultiAddress::Id(to),
@@ -684,9 +691,7 @@ fn only_root_changes_the_pause_list() {
 		}
 
 		// change_key would let whoever holds a member's key move the place to a fresh key.
-		let change_key = RuntimeCall::SafeModePauseList(pallet_membership::Call::change_key {
-			new: MultiAddress::Id(charlie()),
-		});
+		let change_key = change_key();
 		assert!(!filter(&change_key));
 		let err = change_key.dispatch(RuntimeOrigin::signed(bob())).unwrap_err();
 		assert_eq!(err.error, frame_system::Error::<Runtime>::CallFiltered.into());
@@ -706,11 +711,6 @@ fn wrapped_change_key_is_still_filtered() {
 			vec![bob(), multisig]
 		));
 		let members = pause_list();
-		let change_key = || {
-			RuntimeCall::SafeModePauseList(pallet_membership::Call::change_key {
-				new: MultiAddress::Id(charlie()),
-			})
-		};
 		let filtered: DispatchError = frame_system::Error::<Runtime>::CallFiltered.into();
 
 		// batch reports an inner failure as an event and still returns Ok.
@@ -735,19 +735,33 @@ fn wrapped_change_key_is_still_filtered() {
 // AC18
 #[test]
 fn xcm_transact_cannot_carry_change_key() {
-	// Transact checks SafeCallFilter before it dispatches, so the call never reaches the base filter.
-	let change_key = RuntimeCall::SafeModePauseList(pallet_membership::Call::change_key {
-		new: MultiAddress::Id(charlie()),
-	});
+	// Transact checks the executor's SafeCallFilter before it dispatches.
+	type TransactFilter = <runtime::xcm_config::XcmConfig as xcm_executor::Config>::SafeCallFilter;
+	// The filter lets an ordinary call through, so the refusals below are about change_key.
+	assert!(TransactFilter::contains(&RuntimeCall::Utility(pallet_utility::Call::batch {
+		calls: vec![remark()]
+	})));
 	for call in [
-		RuntimeCall::Utility(pallet_utility::Call::batch { calls: vec![change_key.clone()] }),
+		change_key(),
+		RuntimeCall::Utility(pallet_utility::Call::batch { calls: vec![change_key()] }),
+		RuntimeCall::Utility(pallet_utility::Call::batch_all { calls: vec![change_key()] }),
+		RuntimeCall::Utility(pallet_utility::Call::as_derivative {
+			index: 0,
+			call: Box::new(change_key()),
+		}),
 		RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
 			other_signatories: vec![bob()],
-			call: Box::new(change_key.clone()),
+			call: Box::new(change_key()),
 		}),
-		change_key,
+		RuntimeCall::Multisig(pallet_multisig::Call::as_multi {
+			threshold: 2,
+			other_signatories: vec![bob()],
+			maybe_timepoint: None,
+			call: Box::new(change_key()),
+			max_weight: Weight::zero(),
+		}),
 	] {
-		assert!(!runtime::xcm_config::SafeCallFilter::contains(&call));
+		assert!(!TransactFilter::contains(&call));
 	}
 }
 
