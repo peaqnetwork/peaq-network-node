@@ -24,9 +24,8 @@ where
 			return Err(origin);
 		}
 		origin.into().and_then(|o| match o {
-			RawOrigin::Signed(who) if AsRef::<[u8; 32]>::as_ref(&who)[0..20] == address[0..20] => {
-				Ok(who)
-			},
+			RawOrigin::Signed(who) if AsRef::<[u8; 32]>::as_ref(&who)[0..20] == address[0..20] =>
+				Ok(who),
 			r => Err(OuterOrigin::from(r)),
 		})
 	}

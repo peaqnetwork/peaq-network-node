@@ -22,9 +22,9 @@ pub mod precompile_code;
 pub use precompile_code::*;
 pub mod check_nonzero_sender;
 pub mod evm_origin;
-pub mod small_order;
 #[cfg(test)]
 mod mock;
+pub mod small_order;
 
 // Contracts price units.
 pub const TOKEN_DECIMALS: u32 = 18;
