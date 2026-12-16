@@ -32,6 +32,9 @@ pallet-evm = { workspace = true, default-features = false, features = ["forbid-e
 xc-asset-config = { path = "../../pallets/xc-asset-config", default-features = false }
 
 
+[dev-dependencies]
+sp-io = { workspace = true, features = ["std"] }
+
 [features]
 default = ["std"]
 std = [

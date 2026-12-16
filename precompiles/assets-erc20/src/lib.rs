@@ -128,6 +128,30 @@ impl<Runtime, Instance> Default for Erc20AssetsPrecompileSet<Runtime, Instance> 
 	}
 }
 
+/// Maps an EVM address to its account and records the storage read the mapping may make.
+/// Storage item read by the mapping: Twox64Concat(8) + H160(20) + AccountId(32).
+fn account_id<Runtime>(
+	handle: &mut impl PrecompileHandle,
+	address: H160,
+) -> EvmResult<Runtime::AccountId>
+where
+	Runtime: pallet_evm::Config + frame_system::Config,
+	<Runtime as pallet_evm::Config>::AddressMapping: AddressMapping<Runtime::AccountId>,
+{
+	handle.record_db_read::<Runtime>(60)?;
+	Ok(Runtime::AddressMapping::into_account_id(address))
+}
+
+/// `account_id` of the caller of the precompile.
+fn caller_account_id<Runtime>(handle: &mut impl PrecompileHandle) -> EvmResult<Runtime::AccountId>
+where
+	Runtime: pallet_evm::Config + frame_system::Config,
+	<Runtime as pallet_evm::Config>::AddressMapping: AddressMapping<Runtime::AccountId>,
+{
+	let caller = handle.context().caller;
+	account_id::<Runtime>(handle, caller)
+}
+
 #[precompile_utils::precompile]
 #[precompile::precompile_set]
 impl<Runtime, Instance> Erc20AssetsPrecompileSet<Runtime, Instance>
@@ -191,7 +215,7 @@ where
 
 		// Fetch info.
 		let amount: U256 = {
-			let who: Runtime::AccountId = Runtime::AddressMapping::into_account_id(who);
+			let who = account_id::<Runtime>(handle, who)?;
 			pallet_assets::Pallet::<Runtime, Instance>::balance(asset_id, &who).into()
 		};
 
@@ -213,8 +237,8 @@ where
 
 		// Fetch info.
 		let amount: U256 = {
-			let owner: Runtime::AccountId = Runtime::AddressMapping::into_account_id(owner);
-			let spender: Runtime::AccountId = Runtime::AddressMapping::into_account_id(spender);
+			let owner = account_id::<Runtime>(handle, owner)?;
+			let spender = account_id::<Runtime>(handle, spender)?;
 
 			// Fetch info.
 			pallet_assets::Pallet::<Runtime, Instance>::allowance(asset_id, &owner, &spender).into()
@@ -236,8 +260,8 @@ where
 		let spender: H160 = spender.into();
 
 		{
-			let origin = Runtime::AddressMapping::into_account_id(handle.context().caller);
-			let spender: Runtime::AccountId = Runtime::AddressMapping::into_account_id(spender);
+			let origin = caller_account_id::<Runtime>(handle)?;
+			let spender = account_id::<Runtime>(handle, spender)?;
 			// Amount saturate if too high.
 			let value: BalanceOf<Runtime, Instance> =
 				value.try_into().unwrap_or_else(|_| Bounded::max_value());
@@ -302,8 +326,8 @@ where
 
 		// Build call with origin.
 		{
-			let origin = Runtime::AddressMapping::into_account_id(handle.context().caller);
-			let to = Runtime::AddressMapping::into_account_id(to);
+			let origin = caller_account_id::<Runtime>(handle)?;
+			let to = account_id::<Runtime>(handle, to)?;
 
 			// Dispatch call (if enough gas).
 			RuntimeHelper::<Runtime>::try_dispatch(
@@ -346,10 +370,9 @@ where
 		let value = Self::u256_to_amount(value).in_field("value")?;
 
 		{
-			let caller: Runtime::AccountId =
-				Runtime::AddressMapping::into_account_id(handle.context().caller);
-			let from: Runtime::AccountId = Runtime::AddressMapping::into_account_id(from);
-			let to: Runtime::AccountId = Runtime::AddressMapping::into_account_id(to);
+			let caller = caller_account_id::<Runtime>(handle)?;
+			let from = account_id::<Runtime>(handle, from)?;
+			let to = account_id::<Runtime>(handle, to)?;
 
 			// If caller is "from", it can spend as much as it wants from its own balance.
 			if caller != from {
@@ -454,8 +477,8 @@ where
 		let addr: H160 = beneficiary.into();
 		let amount = Self::u256_to_amount(amount).in_field("amount")?;
 
-		let origin = Runtime::AddressMapping::into_account_id(handle.context().caller);
-		let beneficiary = Runtime::AddressMapping::into_account_id(addr);
+		let origin = caller_account_id::<Runtime>(handle)?;
+		let beneficiary = account_id::<Runtime>(handle, addr)?;
 
 		// Dispatch call (if enough gas).
 		RuntimeHelper::<Runtime>::try_dispatch(
@@ -493,8 +516,8 @@ where
 		let addr: H160 = who.into();
 		let amount = Self::u256_to_amount(amount).in_field("amount")?;
 
-		let origin = Runtime::AddressMapping::into_account_id(handle.context().caller);
-		let who = Runtime::AddressMapping::into_account_id(addr);
+		let origin = caller_account_id::<Runtime>(handle)?;
+		let who = account_id::<Runtime>(handle, addr)?;
 
 		// Dispatch call (if enough gas).
 		RuntimeHelper::<Runtime>::try_dispatch(

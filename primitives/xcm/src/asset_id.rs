@@ -192,15 +192,18 @@ impl<GetPrefix> Convert<EvmAddress, Option<AssetId>> for AssetIdToEVMAddress<Get
 where
 	GetPrefix: Get<&'static [u8]>,
 {
+	/// Only the address that `asset_id` converts to maps back to it.
 	fn convert(address: EvmAddress) -> Option<AssetId> {
 		let mut data = [0u8; 16];
 		let address_bytes: [u8; 20] = address.into();
-		if GetPrefix::get().eq(&address_bytes[0..4]) {
-			data.copy_from_slice(&address_bytes[4..20]);
-			(u128::from_be_bytes(data) as StorageAssetId).try_into().ok()
-		} else {
-			None
+		if !GetPrefix::get().eq(&address_bytes[0..4]) {
+			return None;
 		}
+		data.copy_from_slice(&address_bytes[4..20]);
+		let index = StorageAssetId::try_from(u128::from_be_bytes(data)).ok()?;
+		let asset_id: AssetId = index.try_into().ok()?;
+		// Reading an index as an LPToken drops some of its bits, so compare the whole address.
+		(<Self as Convert<AssetId, EvmAddress>>::convert(asset_id) == address).then_some(asset_id)
 	}
 }
 
@@ -226,4 +229,63 @@ fn test_asset_id_to_u64() {
 
 	let idx = 0x1000_0001_0000_0002u64;
 	assert_eq!(idx, <AssetId as TryInto<u64>>::try_into(AssetId::LPToken(1, 2)).unwrap());
+}
+
+#[cfg(test)]
+mod evm_address_tests {
+	use super::*;
+
+	pub struct Prefix;
+	impl Get<&'static [u8]> for Prefix {
+		fn get() -> &'static [u8] {
+			&[255u8; 4]
+		}
+	}
+
+	fn to_address(asset_id: AssetId) -> EvmAddress {
+		<AssetIdToEVMAddress<Prefix> as Convert<AssetId, EvmAddress>>::convert(asset_id)
+	}
+
+	fn to_asset_id(address: EvmAddress) -> Option<AssetId> {
+		<AssetIdToEVMAddress<Prefix> as Convert<EvmAddress, Option<AssetId>>>::convert(address)
+	}
+
+	fn with_byte(address: EvmAddress, index: usize, value: u8) -> EvmAddress {
+		let mut bytes: [u8; 20] = address.into();
+		bytes[index] = value;
+		bytes.into()
+	}
+
+	#[test]
+	fn only_the_canonical_address_maps_to_a_token() {
+		let canonical = to_address(AssetId::Token(1));
+		assert_eq!(to_asset_id(canonical), Some(AssetId::Token(1)));
+		assert_eq!(to_asset_id(with_byte(canonical, 4, 0x01)), None);
+		assert_eq!(to_asset_id(with_byte(canonical, 11, 0x01)), None);
+	}
+
+	#[test]
+	fn only_the_canonical_address_maps_to_an_lp_token() {
+		let canonical = to_address(AssetId::LPToken(1, 2));
+		assert_eq!(to_asset_id(canonical), Some(AssetId::LPToken(1, 2)));
+		// Bit 28 of the 64-bit id is dropped when the id is read back as an LPToken.
+		let index: StorageAssetId = AssetId::LPToken(1, 2).try_into().unwrap();
+		let mut bytes: [u8; 20] = canonical.into();
+		bytes[4..20].copy_from_slice(&((index | (1 << 28)) as u128).to_be_bytes());
+		assert_eq!(to_asset_id(bytes.into()), None);
+	}
+
+	#[test]
+	fn asset_ids_round_trip_through_their_address() {
+		let edges = [0u32, 1, TOKEN_MASK];
+		for n in edges {
+			assert_eq!(to_asset_id(to_address(AssetId::Token(n))), Some(AssetId::Token(n)));
+		}
+		for a in edges {
+			for b in edges {
+				let id = AssetId::LPToken(a, b);
+				assert_eq!(to_asset_id(to_address(id)), Some(id));
+			}
+		}
+	}
 }

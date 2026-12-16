@@ -23,8 +23,7 @@ use address_unification::EVMAddressMapping;
 use cumulus_primitives_core::AggregateMessageOrigin;
 use pallet_ethereum::{Call::transact, PostLogContent, Transaction as EthereumTransaction};
 use pallet_evm::{
-	Account as EVMAccount, EnsureAddressTruncated, FeeCalculator, GasWeightMapping,
-	HashedAddressMapping, Runner,
+	Account as EVMAccount, FeeCalculator, GasWeightMapping, HashedAddressMapping, Runner,
 };
 use parity_scale_codec::Encode;
 use peaq_pallet_did::{did::Did, structs::Attribute as DidAttribute};
@@ -212,7 +211,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   `spec_version`, and `authoring_version` are the same between Wasm and native.
 	// This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
 	//   the compatible custom types.
-	spec_version: 114,
+	spec_version: 115,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 2,
@@ -314,6 +313,22 @@ impl Contains<RuntimeCall> for BaseFilter {
 					Ok(id) => id.is_allow_to_create(),
 					Err(_) => false,
 				},
+			// Not available to signed origins. Root is not subject to this filter. See also
+			// `SendXcmOrigin` and `XcmExecuteFilter` in `xcm_config.rs`.
+			RuntimeCall::PolkadotXcm(pallet_xcm::Call::transfer_assets_using_type_and_then {
+				..
+			}) => false,
+			// EVM transactions go through `Ethereum::transact`, which limits the proof size that
+			// precompiles record for their storage reads; these calls run without that limit.
+			RuntimeCall::EVM(
+				pallet_evm::Call::call { .. } |
+				pallet_evm::Call::create { .. } |
+				pallet_evm::Call::create2 { .. },
+			) => false,
+			// The ink! module decodes XCM messages and runtime calls from contract memory before
+			// any filter, without the size limit of the XCM precompile. It stays closed until it
+			// is needed.
+			RuntimeCall::Contracts(..) => false,
 			// These modules are not allowed to be called by transactions:
 			// To leave collator just shutdown it, next session funds will be released
 			// Other modules should works:
@@ -759,8 +774,8 @@ impl pallet_evm::Config for Runtime {
 	type WeightPerGas = WeightPerGas;
 	type GasWeightMapping = pallet_evm::FixedGasWeightMapping<Self>;
 	type BlockHashMapping = pallet_ethereum::EthereumBlockHashMapping<Self>;
-	type CallOrigin = EnsureAddressTruncated;
-	type WithdrawOrigin = EnsureAddressTruncated;
+	type CallOrigin = runtime_common::evm_origin::EnsureAddressTruncatedNonZero;
+	type WithdrawOrigin = runtime_common::evm_origin::EnsureAddressTruncatedNonZero;
 	type AddressMapping = AddressUnification;
 	type Currency = Balances;
 	type RuntimeEvent = RuntimeEvent;
@@ -1190,7 +1205,7 @@ construct_runtime!(
 pub type SignedExtra = cumulus_pallet_weight_reclaim::StorageWeightReclaim<
 	Runtime,
 	(
-		frame_system::CheckNonZeroSender<Runtime>,
+		runtime_common::check_nonzero_sender::CheckNonZeroSender<Runtime>,
 		frame_system::CheckSpecVersion<Runtime>,
 		frame_system::CheckTxVersion<Runtime>,
 		frame_system::CheckGenesis<Runtime>,

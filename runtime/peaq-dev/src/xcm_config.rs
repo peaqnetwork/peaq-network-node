@@ -9,8 +9,8 @@ use cumulus_primitives_core::{AggregateMessageOrigin, ParaId};
 use frame_support::{
 	parameter_types,
 	traits::{
-		fungible::Credit, fungibles, Contains, Everything, Imbalance, Nothing, OnUnbalanced,
-		TransformOrigin,
+		fungible::Credit, fungibles, Contains, Equals, Everything, Imbalance, Nothing,
+		OnUnbalanced, TransformOrigin,
 	},
 };
 use frame_system::EnsureRoot;
@@ -22,7 +22,7 @@ use parachains_common::{
 	xcm_config::ParentRelayOrSiblingParachains,
 };
 use polkadot_parachain::primitives::Sibling;
-use polkadot_runtime_common::xcm_sender::NoPriceForMessageDelivery;
+use polkadot_runtime_common::xcm_sender::{ExponentialPrice, NoPriceForMessageDelivery};
 use runtime_common::{AccountIdToLocation, FixedRateOfForeignAsset};
 use sp_runtime::{
 	traits::{ConstU32, Convert, MaybeEquivalence},
@@ -252,11 +252,21 @@ pub type PeaqXcmFungibleFeeHandler = XcmFungibleFeeHandler<
 // Make the wrapper for the BlockReward
 // Put here because NegativeImbalance::new is not implemented in the standard NegativeImbalance
 // trait
+//
+// The fee arrives as a fungible `Credit` and leaves as a `NegativeImbalance` of the same amount.
+// The `Credit` is forgotten rather than dropped, so the `NegativeImbalance` is the only copy of
+// the fee and total issuance stays equal to the sum of balances.
+// This is exact only because `Credit<AccountId, Balances>` and `NegativeImbalance` belong to the
+// same `Balances` instance and adjust the same `TotalIssuance`. polkadot-sdk stable2603 has
+// `UnsafeConstructorDestructor::forget_imbalance` for this (used in peaq-network-node commit
+// 9ddfdacd on the stable2603 branch); stable2503 does not.
 pub struct BlockRewardWrapper;
 impl OnUnbalanced<Credit<AccountId, Balances>> for BlockRewardWrapper {
 	fn on_unbalanceds(mut fees_then_tips: impl Iterator<Item = Credit<AccountId, Balances>>) {
 		if let Some(fees) = fees_then_tips.next() {
-			<BlockReward as OnUnbalanced<_>>::on_unbalanced(NegativeImbalance::new(fees.peek()));
+			let amount = fees.peek();
+			core::mem::forget(fees);
+			<BlockReward as OnUnbalanced<_>>::on_unbalanced(NegativeImbalance::new(amount));
 		}
 	}
 
@@ -288,7 +298,58 @@ pub type Barrier = TrailingSetTopicAsId<(
 	>,
 )>;
 
-pub type Weigher = FixedWeightBounds<UnitWeightCost, RuntimeCall, MaxInstructions>;
+parameter_types! {
+	/// Most bytes that the encoded calls of all `Transact` instructions of one XCM program may
+	/// have together. Programs nested in `SetErrorHandler`, `SetAppendix` and
+	/// `ExecuteWithOrigin` count too.
+	pub const MaxTransactCallBytes: u32 = 4096;
+}
+
+/// Encoded size of the calls of all `Transact` instructions, nested programs included.
+///
+/// Nothing is decoded here: a `DoubleEncoded` call encodes as its bytes behind a compact
+/// length, so the result is the length of the call plus 1 to 5 bytes per `Transact`.
+fn transact_call_bytes<Call>(instructions: &[Instruction<Call>]) -> usize {
+	instructions.iter().fold(0usize, |sum, instruction| {
+		sum.saturating_add(match instruction {
+			Transact { call, .. } => parity_scale_codec::Encode::encoded_size(call),
+			SetErrorHandler(xcm) | SetAppendix(xcm) | ExecuteWithOrigin { xcm, .. } =>
+				transact_call_bytes(&xcm.0),
+			_ => 0,
+		})
+	})
+}
+
+/// Weigher that refuses a program whose `Transact` calls are together longer than `MaxBytes`,
+/// before the inner weigher runs.
+///
+/// The inner weigher decodes every `Transact` call to read its weight, and it runs before the
+/// barrier. The call is bytes that the sender chose, and the XCM decoder of the pinned SDK
+/// does not bound the instructions of a message nested in it (it counts them in a `u8`), so
+/// the length of the calls is bounded here.
+pub struct BoundedTransactWeigher<Inner, MaxBytes>(PhantomData<(Inner, MaxBytes)>);
+impl<Call, Inner: xcm_executor::traits::WeightBounds<Call>, MaxBytes: Get<u32>>
+	xcm_executor::traits::WeightBounds<Call> for BoundedTransactWeigher<Inner, MaxBytes>
+{
+	fn weight(message: &mut Xcm<Call>) -> Result<Weight, ()> {
+		if transact_call_bytes(&message.0) > MaxBytes::get() as usize {
+			return Err(())
+		}
+		Inner::weight(message)
+	}
+
+	fn instr_weight(instruction: &mut Instruction<Call>) -> Result<Weight, ()> {
+		if transact_call_bytes(core::slice::from_ref(instruction)) > MaxBytes::get() as usize {
+			return Err(())
+		}
+		Inner::instr_weight(instruction)
+	}
+}
+
+pub type Weigher = BoundedTransactWeigher<
+	FixedWeightBounds<UnitWeightCost, RuntimeCall, MaxInstructions>,
+	MaxTransactCallBytes,
+>;
 
 pub struct XcmConfig;
 
@@ -315,8 +376,11 @@ impl xcm_executor::Config for XcmConfig {
 	type MaxAssetsIntoHolding = ConstU32<64>;
 	type AssetLocker = ();
 	type AssetExchanger = ();
+	// Only Root sends without paying a delivery fee: it has no account to pay from. Asset Hub also
+	// waives the relay chain and system parachains; here they pay like any other origin, from the
+	// assets their message holds.
 	type FeeManager = XcmFeeManagerFromComponents<
-		(),
+		Equals<RootLocation>,
 		SendXcmFeeToAccount<Self::AssetTransactor, TreasuryAccount>,
 	>;
 	type MessageExporter = ();
@@ -333,14 +397,35 @@ impl xcm_executor::Config for XcmConfig {
 	type XcmRecorder = ();
 }
 
-/// No local origins on this chain are allowed to dispatch XCM sends/executions.
+/// Converts a signed local origin into its `AccountId32` location. Used for local XCM execution
+/// (`ExecuteXcmOrigin`); raw sends (`SendXcmOrigin`) do not accept it.
 pub type LocalOriginToLocation = SignedToAccountId32<RuntimeOrigin, AccountId, RelayNetwork>;
+
+/// Units of the relay chain token, as Rococo defines them (ROC, 12 decimals). Not the same as the
+/// runtime's `CENTS` and `MILLICENTS`, which are amounts of the native token.
+const RELAY_UNITS: Balance = 1_000_000_000_000;
+const RELAY_CENTS: Balance = RELAY_UNITS / 30_000;
+const RELAY_MILLICENTS: Balance = RELAY_CENTS / 1_000;
+
+parameter_types! {
+	/// Delivery fees to the relay chain are paid in the relay chain token.
+	pub const FeeAssetId: AssetId = AssetId(Location::parent());
+	/// Same as Rococo Asset Hub charges for a message to the relay chain.
+	pub const ToParentBaseDeliveryFee: u128 = 3 * RELAY_CENTS;
+	pub const ToParentByteFee: u128 = RELAY_MILLICENTS;
+	pub const RootLocation: Location = Location::here();
+}
+
+/// The price of a message to the relay chain.
+pub type PriceForParentDelivery =
+	ExponentialPrice<FeeAssetId, ToParentBaseDeliveryFee, ToParentByteFee, ParachainSystem>;
 
 /// The means for routing XCM messages which are not for local execution into the right message
 /// queues.
 pub type XcmRouter = (
-	// Two routers - use UMP to communicate with the relay chain:
-	cumulus_primitives_utility::ParentAsUmp<ParachainSystem, PolkadotXcm, ()>,
+	// Two routers - use UMP to communicate with the relay chain. The delivery fee rises while the
+	// upward queue is backed up:
+	cumulus_primitives_utility::ParentAsUmp<ParachainSystem, PolkadotXcm, PriceForParentDelivery>,
 	// ..and XCMP to communicate with the sibling chains.
 	XcmpQueue,
 );
@@ -352,10 +437,13 @@ parameter_types! {
 
 impl pallet_xcm::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
-	type SendXcmOrigin = EnsureXcmOrigin<RuntimeOrigin, LocalOriginToLocation>;
+	// Only Root may send an arbitrary XCM: `()` converts no origin, and `EnsureXcmOrigin` maps Root
+	// to `Here`. Signed accounts, directly or through the xcm-utils precompile's `xcmSend`, get
+	// `BadOrigin`. Cross-chain transfers do not go through this origin.
+	type SendXcmOrigin = EnsureXcmOrigin<RuntimeOrigin, ()>;
 	type XcmRouter = XcmRouter;
 	type ExecuteXcmOrigin = EnsureXcmOrigin<RuntimeOrigin, LocalOriginToLocation>;
-	type XcmExecuteFilter = Everything;
+	type XcmExecuteFilter = Nothing;
 	type XcmExecutor = XcmExecutor<XcmConfig>;
 	type XcmTeleportFilter = Nothing;
 	type XcmReserveTransferFilter = Everything;
@@ -491,6 +579,33 @@ parameter_types! {
 		Perbill::from_percent(25) * RuntimeBlockWeights::get().max_block;
 }
 
+parameter_types! {
+	/// Longest XCM message, in bytes, that the message queue hands to the XCM executor.
+	pub const MaxXcmMessageBytes: u32 = 8192;
+}
+
+/// Message processor that refuses a message longer than `MaxBytes` before anything of it is
+/// decoded. The message queue drops such a message as a permanent error
+/// (`ProcessingFailed` with `Unsupported`).
+pub struct BoundedLengthProcessor<Inner, MaxBytes>(PhantomData<(Inner, MaxBytes)>);
+impl<Inner: frame_support::traits::ProcessMessage, MaxBytes: Get<u32>>
+	frame_support::traits::ProcessMessage for BoundedLengthProcessor<Inner, MaxBytes>
+{
+	type Origin = Inner::Origin;
+
+	fn process_message(
+		message: &[u8],
+		origin: Self::Origin,
+		meter: &mut sp_weights::WeightMeter,
+		id: &mut [u8; 32],
+	) -> Result<bool, frame_support::traits::ProcessMessageError> {
+		if message.len() > MaxBytes::get() as usize {
+			return Err(frame_support::traits::ProcessMessageError::Unsupported)
+		}
+		Inner::process_message(message, origin, meter, id)
+	}
+}
+
 impl pallet_message_queue::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
 	#[cfg(feature = "runtime-benchmarks")]
@@ -498,10 +613,13 @@ impl pallet_message_queue::Config for Runtime {
 		cumulus_primitives_core::AggregateMessageOrigin,
 	>;
 	#[cfg(not(feature = "runtime-benchmarks"))]
-	type MessageProcessor = xcm_builder::ProcessXcmMessage<
-		AggregateMessageOrigin,
-		xcm_executor::XcmExecutor<XcmConfig>,
-		RuntimeCall,
+	type MessageProcessor = BoundedLengthProcessor<
+		xcm_builder::ProcessXcmMessage<
+			AggregateMessageOrigin,
+			xcm_executor::XcmExecutor<XcmConfig>,
+			RuntimeCall,
+		>,
+		MaxXcmMessageBytes,
 	>;
 	type Size = u32;
 	type HeapSize = MessageQueueHeapSize;
@@ -515,4 +633,283 @@ impl pallet_message_queue::Config for Runtime {
 	type ServiceWeight = MessageQueueServiceWeight;
 
 	type IdleMaxServiceWeight = MessageQueueServiceWeight;
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use frame_support::traits::fungible::{Balanced, Inspect};
+	use parity_scale_codec::Encode;
+
+	// The router quotes delivery to the relay chain in the relay chain token: the base fee plus a
+	// fee per byte of the message.
+	#[test]
+	fn xcm_delivery_fee_to_the_relay_chain_is_quoted_in_the_relay_token() {
+		ext_with_xcm_version().execute_with(|| {
+			let msg = Xcm::<()>(vec![ClearOrigin]);
+			let fee = ToParentBaseDeliveryFee::get() +
+				msg.encoded_size() as u128 * ToParentByteFee::get();
+
+			let (_, price) =
+				<XcmRouter as SendXcm>::validate(&mut Some(Location::parent()), &mut Some(msg))
+					.unwrap();
+
+			// 3 ROC cents plus 2 bytes at 1 ROC millicent, in plancks.
+			assert_eq!(fee, 100_066_665);
+			assert_eq!(price, (Location::parent(), fee).into());
+		});
+	}
+
+	// Root has no account to pay a delivery fee from, so its sends are not charged.
+	#[test]
+	fn xcm_delivery_fee_is_not_charged_to_root() {
+		ext_with_xcm_version().execute_with(|| {
+			let result = PolkadotXcm::send(
+				RuntimeOrigin::root(),
+				Box::new(xcm::VersionedLocation::from(Location::parent())),
+				Box::new(xcm::VersionedXcm::from(Xcm(vec![ClearOrigin]))),
+			);
+
+			assert_eq!(result, Ok(()));
+			assert_eq!(
+				cumulus_pallet_parachain_system::PendingUpwardMessages::<Runtime>::get().len(),
+				1
+			);
+		});
+	}
+
+	/// Without a known XCM version for the relay chain the router refuses every message.
+	fn ext_with_xcm_version() -> sp_io::TestExternalities {
+		let mut ext = sp_io::TestExternalities::default();
+		ext.execute_with(|| {
+			PolkadotXcm::force_default_xcm_version(
+				RuntimeOrigin::root(),
+				Some(xcm::latest::VERSION),
+			)
+			.unwrap();
+		});
+		ext
+	}
+
+	// 70/30 does not split this evenly, so the last sink takes a remainder.
+	const FEE: Balance = 1_000_000_000_000_007;
+
+	fn issuance() -> Balance {
+		<Balances as Inspect<AccountId>>::total_issuance()
+	}
+
+	// Calls `BlockRewardWrapper` directly with a `Credit` like the one `UsingComponents` hands
+	// over. The fee must reach the block-reward sinks in full without changing total issuance.
+	#[test]
+	fn block_reward_wrapper_pays_fee_to_sinks_without_changing_issuance() {
+		sp_io::TestExternalities::default().execute_with(|| {
+			frame_system::Pallet::<Runtime>::set_block_number(1);
+			let sinks = <Runtime as pallet_block_reward::Config>::MigrationSinks::get();
+			let sink_accounts: Vec<AccountId> = sinks
+				.iter()
+				.map(|sink| pallet_block_reward::Pallet::<Runtime>::resolve(&sink.target))
+				.collect();
+			pallet_block_reward::Sinks::<Runtime>::put(
+				frame_support::BoundedVec::try_from(sinks).unwrap(),
+			);
+			let sinks_total = || {
+				sink_accounts
+					.iter()
+					.map(<Balances as Inspect<AccountId>>::balance)
+					.sum::<Balance>()
+			};
+
+			let credit = <Balances as Balanced<AccountId>>::issue(FEE);
+			let (t1, sinks_before) = (issuance(), sinks_total());
+
+			BlockRewardWrapper::on_unbalanced(credit);
+
+			let (t2, sinks_after) = (issuance(), sinks_total());
+			assert_eq!(
+				t2,
+				t1,
+				"total issuance changed: T1={t1} T2={t2} fee={FEE} T2-T1={} sinks received={}",
+				t2 as i128 - t1 as i128,
+				sinks_after - sinks_before
+			);
+			assert_eq!(sinks_after - sinks_before, FEE, "the sinks together must receive the fee");
+		});
+	}
+
+	// With no block-reward sinks BlockReward burns the fee. The wrapper must not burn it a second
+	// time: total issuance falls by exactly the fee.
+	#[test]
+	fn block_reward_wrapper_burns_fee_once_when_there_are_no_sinks() {
+		sp_io::TestExternalities::default().execute_with(|| {
+			frame_system::Pallet::<Runtime>::set_block_number(1);
+			assert!(pallet_block_reward::Sinks::<Runtime>::get().is_empty());
+
+			// Issuance well above the fee, so a drop of 2 x fee would show instead of saturating.
+			let holder: AccountId = [7u8; 32].into();
+			let funds = <Balances as Balanced<AccountId>>::issue(10 * FEE);
+			assert!(<Balances as Balanced<AccountId>>::resolve(&holder, funds).is_ok());
+			let credit = <Balances as Balanced<AccountId>>::issue(FEE);
+			let t1 = issuance();
+
+			BlockRewardWrapper::on_unbalanced(credit);
+
+			let t2 = issuance();
+			assert_eq!(
+				t1 - t2,
+				FEE,
+				"the fee must be burned once: T1={t1} T2={t2} fee={FEE} T2-T1={}",
+				t2 as i128 - t1 as i128
+			);
+		});
+	}
+
+	// Raw sends are Root only: a signed account gets `BadOrigin` and nothing is queued.
+	#[test]
+	fn signed_xcm_send_is_rejected_with_bad_origin() {
+		sp_io::TestExternalities::default().execute_with(|| {
+			let origin = signed_alice_with_funds();
+
+			let result = PolkadotXcm::send(
+				origin,
+				Box::new(xcm::VersionedLocation::from(Location::parent())),
+				Box::new(xcm::VersionedXcm::from(Xcm(vec![ClearOrigin]))),
+			);
+
+			assert_eq!(result, Err(sp_runtime::DispatchError::BadOrigin));
+			assert!(
+				cumulus_pallet_parachain_system::PendingUpwardMessages::<Runtime>::get().is_empty()
+			);
+		});
+	}
+
+	// A signed origin for a funded account. The relay chain's XCM version is set, so the router
+	// does not refuse a message for that reason.
+	fn signed_alice_with_funds() -> RuntimeOrigin {
+		PolkadotXcm::force_default_xcm_version(RuntimeOrigin::root(), Some(xcm::latest::VERSION))
+			.unwrap();
+		let alice: AccountId = [1u8; 32].into();
+		<Balances as frame_support::traits::fungible::Mutate<AccountId>>::mint_into(
+			&alice,
+			1_000_000_000_000_000_000,
+		)
+		.unwrap();
+		RuntimeOrigin::signed(alice)
+	}
+
+	// A signed origin cannot dispatch `transfer_assets_using_type_and_then`.
+	#[test]
+	fn signed_transfer_assets_using_type_and_then_is_filtered() {
+		use sp_runtime::traits::Dispatchable;
+		use xcm_executor::traits::TransferType;
+
+		sp_io::TestExternalities::default().execute_with(|| {
+			let origin = signed_alice_with_funds();
+			let call =
+				RuntimeCall::PolkadotXcm(pallet_xcm::Call::transfer_assets_using_type_and_then {
+					dest: Box::new(xcm::VersionedLocation::from(Location::parent())),
+					assets: Box::new(xcm::VersionedAssets::from(xcm::latest::Assets::from(vec![
+						(Here, 1u128).into(),
+					]))),
+					assets_transfer_type: Box::new(TransferType::LocalReserve),
+					remote_fees_id: Box::new(xcm::VersionedAssetId::from(AssetId(Here.into()))),
+					fees_transfer_type: Box::new(TransferType::LocalReserve),
+					custom_xcm_on_dest: Box::new(xcm::VersionedXcm::from(Xcm(vec![ClearOrigin]))),
+					weight_limit: Unlimited,
+				});
+
+			let result = call.dispatch(origin);
+
+			assert_eq!(
+				result.map_err(|e| e.error),
+				Err(frame_system::Error::<Runtime>::CallFiltered.into())
+			);
+			assert!(
+				cumulus_pallet_parachain_system::PendingUpwardMessages::<Runtime>::get().is_empty()
+			);
+		});
+	}
+
+	// A signed origin cannot execute an XCM locally, as in peaq and krest.
+	#[test]
+	fn signed_xcm_execute_is_filtered() {
+		sp_io::TestExternalities::default().execute_with(|| {
+			let origin = signed_alice_with_funds();
+
+			let result = PolkadotXcm::execute(
+				origin,
+				Box::new(xcm::VersionedXcm::from(Xcm(vec![ClearOrigin]))),
+				Weight::from_parts(1_000_000_000, 64 * 1024),
+			);
+
+			assert_eq!(
+				result.map_err(|e| e.error),
+				Err(pallet_xcm::Error::<Runtime>::Filtered.into())
+			);
+		});
+	}
+
+	// The message queue drops a message longer than 8,192 bytes before it decodes anything.
+	#[test]
+	fn message_queue_refuses_a_message_over_8192_bytes() {
+		use frame_support::traits::{ProcessMessage, ProcessMessageError};
+		sp_io::TestExternalities::default().execute_with(|| {
+			let process = |message: &[u8]| {
+				let mut meter = sp_weights::WeightMeter::with_limit(Weight::MAX);
+				<<Runtime as pallet_message_queue::Config>::MessageProcessor as ProcessMessage>::process_message(
+					message,
+					AggregateMessageOrigin::Parent,
+					&mut meter,
+					&mut [0u8; 32],
+				)
+			};
+			assert_eq!(process(&[0xff; 8193]), Err(ProcessMessageError::Unsupported));
+			assert_eq!(process(&[0xff; 8192]), Err(ProcessMessageError::Corrupt));
+		});
+	}
+
+	// The weigher refuses a program whose `Transact` calls are together longer than 4,096 bytes,
+	// nested programs included.
+	#[test]
+	fn weigher_refuses_transact_calls_over_4096_bytes() {
+		use xcm_executor::traits::WeightBounds;
+		let transact = |size: usize| -> Instruction<RuntimeCall> {
+			let call = (0..size)
+				.map(|n| RuntimeCall::System(frame_system::Call::remark { remark: vec![0; n] }))
+				.find(|call| {
+					let transact: Instruction<RuntimeCall> = Transact {
+						origin_kind: OriginKind::SovereignAccount,
+						fallback_max_weight: None,
+						call: call.encode().into(),
+					};
+					transact_call_bytes(&[transact]) == size
+				})
+				.expect("some remark length hits the size");
+			Transact {
+				origin_kind: OriginKind::SovereignAccount,
+				fallback_max_weight: None,
+				call: call.encode().into(),
+			}
+		};
+		sp_io::TestExternalities::default().execute_with(|| {
+			let weigh = |message: Vec<Instruction<RuntimeCall>>| {
+				<Weigher as WeightBounds<RuntimeCall>>::weight(&mut Xcm(message))
+			};
+			assert!(weigh(vec![transact(4096)]).is_ok());
+			assert_eq!(weigh(vec![transact(4097)]), Err(()));
+			assert_eq!(weigh(vec![transact(2049), transact(2049)]), Err(()));
+			assert_eq!(weigh(vec![SetAppendix(Xcm(vec![transact(4097)]))]), Err(()));
+		});
+	}
+
+	// Signed origins cannot call the ink! contracts module.
+	#[test]
+	fn contracts_calls_are_filtered() {
+		use frame_support::traits::Contains;
+		let call = RuntimeCall::Contracts(pallet_contracts::Call::upload_code {
+			code: vec![],
+			storage_deposit_limit: None,
+			determinism: pallet_contracts::Determinism::Enforced,
+		});
+		assert!(!crate::BaseFilter::contains(&call));
+	}
 }
