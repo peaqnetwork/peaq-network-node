@@ -143,6 +143,9 @@ ethereum = {workspace = true, default-features = false}
 
 pallet-evm-precompile-peaq-rbac = { path = "../../precompiles/peaq-rbac", default-features = false }
 
+[dev-dependencies]
+fp-consensus = { workspace = true }
+
 [features]
 default = ["std", "aura"]
 aura = []

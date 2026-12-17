@@ -22,6 +22,7 @@ pub mod check_nonzero_sender;
 pub mod evm_origin;
 #[cfg(test)]
 mod mock;
+pub mod pre_log;
 pub mod small_order;
 
 // Contracts price units.

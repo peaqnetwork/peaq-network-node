@@ -8,14 +8,15 @@ use frame_support::{
 	weights::Weight,
 };
 use pallet_evm::AddressMapping;
+use parity_scale_codec::Encode;
 use peaq_dev_runtime::{
 	self as runtime, AccountId, Balances, Executive, Runtime, RuntimeCall, RuntimeEvent,
 	RuntimeOrigin, SafeMode, SafeModePauseList, System, TxPause, UncheckedExtrinsic,
 };
 use sp_core::{ecdsa, Pair, H160, H256, U256};
 use sp_runtime::{
-	traits::{Dispatchable, Keccak256},
-	BuildStorage, DispatchError, MultiAddress,
+	traits::{Block as BlockT, Dispatchable, Header as HeaderT, Keccak256},
+	BuildStorage, Digest, DigestItem, DispatchError, MultiAddress,
 };
 
 // Spec D2 / D19 values, written out on purpose so a config change has to update the spec too.
@@ -640,6 +641,65 @@ fn ethereum_transact_is_filtered_at_dispatch() {
 		assert_eq!(
 			pallet_evm::AccountStorages::<Runtime>::get(target, H256::zero()),
 			H256::repeat_byte(1)
+		);
+	});
+}
+
+fn eth_block_with(transaction: pallet_ethereum::Transaction) -> ethereum::BlockV2 {
+	let header = ethereum::PartialHeader {
+		parent_hash: H256::zero(),
+		beneficiary: H160::zero(),
+		state_root: H256::zero(),
+		receipts_root: H256::zero(),
+		logs_bloom: Default::default(),
+		difficulty: U256::zero(),
+		number: U256::zero(),
+		gas_limit: U256::from(u32::MAX),
+		gas_used: U256::zero(),
+		timestamp: 0,
+		extra_data: vec![],
+		mix_hash: H256::zero(),
+		nonce: Default::default(),
+	};
+	ethereum::Block::new(header, vec![transaction], vec![])
+}
+
+// A block whose digest has a Frontier PreLog gets the Ethereum transactions in it run by
+// pallet_ethereum's on_initialize, outside every call filter, so it must not import even when
+// the transaction itself is valid.
+#[test]
+#[should_panic(expected = "blocks with a Frontier PreLog are not allowed")]
+fn block_with_frontier_pre_log_is_refused() {
+	new_test_ext().execute_with(|| {
+		let key = eth_key();
+		let source_account =
+			<Runtime as pallet_evm::Config>::AddressMapping::into_account_id(eth_address(&key));
+		assert_ok!(Balances::force_set_balance(
+			RuntimeOrigin::root(),
+			MultiAddress::Id(source_account),
+			1 << 100,
+		));
+		assert_ok!(SafeMode::force_enter(RuntimeOrigin::root()));
+
+		let pre_log = fp_consensus::PreLog::Block(eth_block_with(signed_legacy_tx(
+			&key,
+			H160::repeat_byte(0x22),
+			1_000,
+		)));
+		let header = <runtime::Block as BlockT>::Header::new(
+			2,
+			Default::default(),
+			Default::default(),
+			System::block_hash(1),
+			Digest {
+				logs: vec![DigestItem::PreRuntime(
+					fp_consensus::FRONTIER_ENGINE_ID,
+					pre_log.encode(),
+				)],
+			},
+		);
+		<Runtime as sp_api::runtime_decl_for_core::CoreV5<runtime::Block>>::execute_block(
+			runtime::Block::new(header, vec![]),
 		);
 	});
 }

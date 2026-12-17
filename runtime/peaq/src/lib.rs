@@ -1260,6 +1260,10 @@ pub type Executive = frame_executive::Executive<
 	Migrations,
 >;
 
+/// Executive that also refuses blocks with a Frontier PreLog (see `runtime_common::pre_log`).
+/// Used wherever a block from someone else is executed: import and relay validation.
+pub type GuardedExecutive = runtime_common::pre_log::RejectFrontierPreLog<Executive>;
+
 #[cfg(feature = "runtime-benchmarks")]
 #[macro_use]
 extern crate frame_benchmarking;
@@ -1352,7 +1356,7 @@ impl_runtime_apis! {
 		}
 
 		fn execute_block(block: Block) {
-			Executive::execute_block(block)
+			<GuardedExecutive as frame_support::traits::ExecuteBlock<Block>>::execute_block(block)
 		}
 
 		fn initialize_block(header: &<Block as BlockT>::Header) -> sp_runtime::ExtrinsicInclusionMode {
@@ -2388,7 +2392,7 @@ impl pallet_tx_pause::Config for Runtime {
 
 cumulus_pallet_parachain_system::register_validate_block! {
 	Runtime = Runtime,
-	BlockExecutor = cumulus_pallet_aura_ext::BlockExecutor::<Runtime, Executive>,
+	BlockExecutor = cumulus_pallet_aura_ext::BlockExecutor::<Runtime, GuardedExecutive>,
 }
 
 parameter_types! {

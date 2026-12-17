@@ -14,6 +14,7 @@ cumulus-primitives-core = { workspace = true, default-features = false }
 cumulus-pallet-parachain-system = { workspace = true, default-features = false }
 frame-support = { workspace = true, default-features = false }
 frame-system = { workspace = true, default-features = false }
+fp-consensus = { workspace = true, default-features = false }
 log = { workspace = true, default-features = false }
 orml-traits = { workspace = true, default-features = false }
 pallet-transaction-payment = { workspace = true, default-features = false }
@@ -44,6 +45,7 @@ std = [
 	"cumulus-pallet-parachain-system/std",
 	"frame-support/std",
 	"frame-system/std",
+	"fp-consensus/std",
 	"log/std",
 	"orml-traits/std",
 	"pallet-transaction-payment/std",

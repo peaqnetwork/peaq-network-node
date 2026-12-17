@@ -9345,6 +9345,7 @@ dependencies = [
  "cumulus-primitives-utility",
  "ethereum",
  "evm-tracing-events",
+ "fp-consensus",
  "fp-evm",
  "fp-rpc",
  "fp-self-contained",
@@ -10104,6 +10105,7 @@ dependencies = [
  "cumulus-primitives-utility",
  "ethereum",
  "evm-tracing-events",
+ "fp-consensus",
  "fp-evm",
  "fp-rpc",
  "fp-self-contained",
@@ -12559,6 +12561,7 @@ version = "4.0.0-polkadot-v1.7.2"
 dependencies = [
  "cumulus-pallet-parachain-system",
  "cumulus-primitives-core",
+ "fp-consensus",
  "frame-support",
  "frame-system",
  "log",
