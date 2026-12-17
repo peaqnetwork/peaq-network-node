@@ -23,6 +23,11 @@
   the same seven pallets cannot be paused.
 - Inbound XCM is held in `MessageQueue` while safe mode is on and processed
   after it ends.
+- Blocks whose digest carries a Frontier pre-runtime log (`PreLog`) are
+  rejected when a node imports them and when relay validators check them.
+  pallet-ethereum would otherwise run the Ethereum transactions in that log
+  during `on_initialize`, outside the call filter, so safe mode and tx pause
+  could not stop them. peaq collators never write this log.
 - Metadata: new events `SafeMode.*`, `TxPause.*` and `SafeModePauseList.*`,
   new storage `SafeMode.EnteredUntil` / `SafeMode.Deposits` /
   `TxPause.PausedCalls` / `SafeModePauseList.Members` /
@@ -32,4 +37,4 @@
 
 - Same change as peaq-dev above, applied to the peaq runtime: `SafeMode`
   (index 51), `TxPause` (index 52), `SafeModePauseList` (index 53), the same
-  whitelist, durations, origins, pause list and XCM hold.
+  whitelist, durations, origins, pause list, XCM hold and PreLog rejection.
