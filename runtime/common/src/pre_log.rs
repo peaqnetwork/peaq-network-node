@@ -29,7 +29,7 @@ impl<Block: BlockT, E: ExecuteBlock<Block>> ExecuteBlock<Block> for RejectFronti
 
 /// Any pre-runtime item under the Frontier engine id counts, whether or not it decodes, so a
 /// malformed or duplicated log is rejected too.
-pub fn has_frontier_pre_log(digest: &Digest) -> bool {
+fn has_frontier_pre_log(digest: &Digest) -> bool {
 	digest.logs().iter().any(
 		|item| matches!(item, DigestItem::PreRuntime(id, _) if *id == fp_consensus::FRONTIER_ENGINE_ID),
 	)
@@ -39,18 +39,14 @@ pub fn has_frontier_pre_log(digest: &Digest) -> bool {
 mod tests {
 	use super::*;
 	use sp_runtime::{generic, traits::BlakeTwo256, OpaqueExtrinsic};
-	use std::cell::Cell;
 
 	type TestBlock = generic::Block<generic::Header<u32, BlakeTwo256>, OpaqueExtrinsic>;
 
-	thread_local! {
-		static EXECUTED: Cell<bool> = const { Cell::new(false) };
-	}
-
-	struct RecordExecuted;
-	impl ExecuteBlock<TestBlock> for RecordExecuted {
+	/// Stands in for the real executive; its panic message shows the block got through.
+	struct PanicOnExecute;
+	impl ExecuteBlock<TestBlock> for PanicOnExecute {
 		fn execute_block(_: TestBlock) {
-			EXECUTED.with(|e| e.set(true));
+			panic!("inner executed");
 		}
 	}
 
@@ -66,24 +62,19 @@ mod tests {
 	}
 
 	#[test]
+	#[should_panic(expected = "inner executed")]
 	fn executes_blocks_without_a_pre_log() {
-		EXECUTED.with(|e| e.set(false));
-		RejectFrontierPreLog::<RecordExecuted>::execute_block(block_with(vec![
+		RejectFrontierPreLog::<PanicOnExecute>::execute_block(block_with(vec![
 			DigestItem::PreRuntime(*b"aura", vec![1]),
 		]));
-		assert!(EXECUTED.with(|e| e.get()));
 	}
 
 	#[test]
+	#[should_panic(expected = "blocks with a Frontier PreLog are rejected")]
 	fn rejects_a_pre_log_before_executing() {
-		EXECUTED.with(|e| e.set(false));
-		let block =
-			block_with(vec![DigestItem::PreRuntime(fp_consensus::FRONTIER_ENGINE_ID, vec![])]);
-		let outcome = std::panic::catch_unwind(|| {
-			RejectFrontierPreLog::<RecordExecuted>::execute_block(block)
-		});
-		assert!(outcome.is_err());
-		assert!(!EXECUTED.with(|e| e.get()));
+		RejectFrontierPreLog::<PanicOnExecute>::execute_block(block_with(vec![
+			DigestItem::PreRuntime(fp_consensus::FRONTIER_ENGINE_ID, vec![]),
+		]));
 	}
 
 	#[test]

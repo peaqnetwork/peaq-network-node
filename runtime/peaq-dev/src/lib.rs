@@ -40,7 +40,7 @@ use sp_runtime::{generic::Preamble, traits::IdentityLookup};
 
 use frame_support::traits::{
 	tokens::{fungible::HoldConsideration, PayFromAccount, UnityAssetBalanceConversion},
-	EqualPrivilegeOnly, LinearStoragePrice,
+	EqualPrivilegeOnly, ExecuteBlock, LinearStoragePrice,
 };
 use smallvec::smallvec;
 use sp_api::impl_runtime_apis;
@@ -1239,10 +1239,8 @@ pub type Executive = frame_executive::Executive<
 	Migrations,
 >;
 
-/// Executive that also refuses blocks with a Frontier PreLog (see `runtime_common::pre_log`).
-/// Used wherever a block from someone else is executed: import (`Core::execute_block`) and relay
-/// validation (`register_validate_block!`). The relay validation wiring has no native test, so keep
-/// both in place when touching either.
+/// Executive plus the Frontier PreLog check, used for both import and relay validation.
+/// The relay validation wiring (`register_validate_block!`) has no native test.
 pub type GuardedExecutive = runtime_common::pre_log::RejectFrontierPreLog<Executive>;
 
 #[cfg(feature = "runtime-benchmarks")]
@@ -1338,7 +1336,7 @@ impl_runtime_apis! {
 		}
 
 		fn execute_block(block: Block) {
-			<GuardedExecutive as frame_support::traits::ExecuteBlock<Block>>::execute_block(block)
+			GuardedExecutive::execute_block(block)
 		}
 
 		fn initialize_block(header: &<Block as BlockT>::Header) -> sp_runtime::ExtrinsicInclusionMode {
