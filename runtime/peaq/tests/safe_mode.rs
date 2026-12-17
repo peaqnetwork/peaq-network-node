@@ -666,8 +666,8 @@ fn eth_block_with(transaction: pallet_ethereum::Transaction) -> ethereum::BlockV
 // pallet_ethereum's on_initialize, outside every call filter, so it must not import even when
 // the transaction itself is valid.
 #[test]
-#[should_panic(expected = "blocks with a Frontier PreLog are not allowed")]
-fn block_with_frontier_pre_log_is_refused() {
+#[should_panic(expected = "blocks with a Frontier PreLog are rejected")]
+fn block_with_frontier_pre_log_is_rejected() {
 	new_test_ext().execute_with(|| {
 		let key = eth_key();
 		let source_account =
