@@ -14,10 +14,12 @@ cumulus-primitives-core = { workspace = true, default-features = false }
 cumulus-pallet-parachain-system = { workspace = true, default-features = false }
 frame-support = { workspace = true, default-features = false }
 frame-system = { workspace = true, default-features = false }
+fp-consensus = { workspace = true, default-features = false }
 log = { workspace = true, default-features = false }
 orml-traits = { workspace = true, default-features = false }
 pallet-transaction-payment = { workspace = true, default-features = false }
 pallet-assets = { workspace = true, default-features = false }
+pallet-safe-mode = { workspace = true, default-features = false }
 pallet-block-reward = { path = "../../pallets/block-reward", default-features = false }
 peaq-primitives-xcm = { path = "../../primitives/xcm", default-features = false }
 scale-info = { workspace = true, default-features = false }
@@ -43,10 +45,12 @@ std = [
 	"cumulus-pallet-parachain-system/std",
 	"frame-support/std",
 	"frame-system/std",
+	"fp-consensus/std",
 	"log/std",
 	"orml-traits/std",
 	"pallet-transaction-payment/std",
 	"pallet-assets/std",
+	"pallet-safe-mode/std",
 	"pallet-block-reward/std",
 	"peaq-primitives-xcm/std",
 	"scale-info/std",
@@ -66,6 +70,7 @@ runtime-benchmarks = [
 	"sp-runtime/runtime-benchmarks",
 	"pallet-block-reward/runtime-benchmarks",
 	"pallet-assets/runtime-benchmarks",
+	"pallet-safe-mode/runtime-benchmarks",
 	"xc-asset-config/runtime-benchmarks",
 
 	"xcm-builder/runtime-benchmarks",

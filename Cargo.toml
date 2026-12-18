@@ -110,7 +110,7 @@ fc-mapping-sync = { git = "https://github.com/peaqnetwork/frontier", branch = "p
 fc-rpc = { git = "https://github.com/peaqnetwork/frontier", branch = "peaq-polkadot-stable2503-4" }
 fc-rpc-core = { git = "https://github.com/peaqnetwork/frontier", branch = "peaq-polkadot-stable2503-4" }
 fc-api = { git = "https://github.com/peaqnetwork/frontier", branch = "peaq-polkadot-stable2503-4" }
-fp-consensus = { git = "https://github.com/peaqnetwork/frontier", branch = "peaq-polkadot-stable2503-4" }
+fp-consensus = { git = "https://github.com/peaqnetwork/frontier", branch = "peaq-polkadot-stable2503-4", default-features = false }
 fp-storage = { git = "https://github.com/peaqnetwork/frontier", branch = "peaq-polkadot-stable2503-4" }
 fp-dynamic-fee = { git = "https://github.com/peaqnetwork/frontier", branch = "peaq-polkadot-stable2503-4" }
 fc-storage = { git = "https://github.com/peaqnetwork/frontier", branch = "peaq-polkadot-stable2503-4" }
@@ -167,6 +167,9 @@ pallet-aura = { git = "https://github.com/peaqnetwork/polkadot-sdk", branch = "p
 pallet-balances = { git = "https://github.com/peaqnetwork/polkadot-sdk", branch = "peaq-polkadot-stable2503-4", default-features = false }
 pallet-insecure-randomness-collective-flip = { git = "https://github.com/peaqnetwork/polkadot-sdk", branch = "peaq-polkadot-stable2503-4", default-features = false }
 pallet-sudo = { git = "https://github.com/peaqnetwork/polkadot-sdk", branch = "peaq-polkadot-stable2503-4", default-features = false }
+pallet-safe-mode = { git = "https://github.com/peaqnetwork/polkadot-sdk", branch = "peaq-polkadot-stable2503-4", default-features = false }
+pallet-tx-pause = { git = "https://github.com/peaqnetwork/polkadot-sdk", branch = "peaq-polkadot-stable2503-4", default-features = false }
+pallet-membership = { git = "https://github.com/peaqnetwork/polkadot-sdk", branch = "peaq-polkadot-stable2503-4", default-features = false }
 pallet-timestamp = { git = "https://github.com/peaqnetwork/polkadot-sdk", branch = "peaq-polkadot-stable2503-4", default-features = false }
 pallet-transaction-payment = { git = "https://github.com/peaqnetwork/polkadot-sdk", branch = "peaq-polkadot-stable2503-4", default-features = false }
 pallet-transaction-payment-rpc-runtime-api = { git = "https://github.com/peaqnetwork/polkadot-sdk", branch = "peaq-polkadot-stable2503-4", default-features = false }

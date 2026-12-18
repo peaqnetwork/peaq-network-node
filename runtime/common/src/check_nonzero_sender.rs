@@ -118,10 +118,10 @@ mod tests {
 	use crate::mock::{new_test_ext, Runtime, RuntimeCall};
 	use frame_support::dispatch::DispatchInfo;
 	use frame_system::RawOrigin;
-	use sp_runtime::AccountId32 as AccountId;
 	use sp_runtime::{
 		traits::TxBaseImplication,
 		transaction_validity::{InvalidTransaction, TransactionSource, TransactionValidityError},
+		AccountId32 as AccountId,
 	};
 
 	fn remark_call() -> RuntimeCall {

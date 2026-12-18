@@ -12,7 +12,7 @@ use cumulus_pallet_parachain_system::RelayNumberMonotonicallyIncreases;
 use fp_rpc::TransactionStatus;
 use frame_system::{
 	limits::{BlockLength, BlockWeights},
-	EnsureRoot, EnsureSigned, EnsureWithSuccess,
+	EnsureRoot, EnsureRootWithSuccess, EnsureSigned, EnsureSignedBy, EnsureWithSuccess,
 };
 use sp_core::crypto::AccountId32;
 
@@ -41,7 +41,7 @@ use sp_runtime::{generic::Preamble, traits::IdentityLookup};
 
 use frame_support::traits::{
 	tokens::{fungible::HoldConsideration, PayFromAccount, UnityAssetBalanceConversion},
-	EqualPrivilegeOnly, LinearStoragePrice,
+	EqualPrivilegeOnly, ExecuteBlock, LinearStoragePrice,
 };
 
 use smallvec::smallvec;
@@ -78,7 +78,7 @@ pub use frame_support::{
 	parameter_types,
 	traits::{
 		AsEnsureOriginWithArg, ConstBool, ConstU128, ConstU32, ConstU64, Contains, Currency,
-		EitherOfDiverse, EnsureOrigin, ExistenceRequirement, FindAuthor, Imbalance,
+		EitherOf, EitherOfDiverse, EnsureOrigin, ExistenceRequirement, FindAuthor, Imbalance,
 		KeyOwnerProofSystem, Nothing, OnFinalize, OnUnbalanced, Randomness, StorageInfo,
 		WithdrawReasons,
 	},
@@ -211,7 +211,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	//   `spec_version`, and `authoring_version` are the same between Wasm and native.
 	// This value is set to 100 to notify Polkadot-JS App (https://polkadot.js.org/apps) to use
 	//   the compatible custom types.
-	spec_version: 115,
+	spec_version: 116,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 2,
@@ -329,6 +329,8 @@ impl Contains<RuntimeCall> for BaseFilter {
 			// any filter, without the size limit of the XCM precompile. It stays closed until it
 			// is needed.
 			RuntimeCall::Contracts(..) => false,
+			// A pause list member may only enter safe mode, not hand its place to another key.
+			RuntimeCall::SafeModePauseList(pallet_membership::Call::change_key { .. }) => false,
 			// These modules are not allowed to be called by transactions:
 			// To leave collator just shutdown it, next session funds will be released
 			// Other modules should works:
@@ -342,7 +344,10 @@ impl frame_system::Config for Runtime {
 	type Nonce = Nonce;
 	type Block = Block;
 	/// The basic call filter to use in dispatchable.
-	type BaseCallFilter = BaseFilter;
+	type BaseCallFilter = frame_support::traits::InsideBoth<
+		BaseFilter,
+		frame_support::traits::InsideBoth<SafeMode, TxPause>,
+	>;
 	/// Block & extrinsics weights: base values and limits.
 	type BlockWeights = RuntimeBlockWeights;
 	/// The maximum length of a block (in bytes).
@@ -1191,6 +1196,9 @@ construct_runtime!(
 		MessageQueue: pallet_message_queue::{Pallet, Call, Storage, Event<T>} = 42,
 
 		Vesting: pallet_vesting = 50,
+		SafeMode: pallet_safe_mode = 51,
+		TxPause: pallet_tx_pause = 52,
+		SafeModePauseList: pallet_membership::<Instance1> = 53,
 
 		// Include the custom pallets
 		PeaqDid: peaq_pallet_did::{Pallet, Call, Storage, Event<T>} = 100,
@@ -1251,6 +1259,10 @@ pub type Executive = frame_executive::Executive<
 	AllPalletsWithSystem,
 	Migrations,
 >;
+
+/// Executive plus the Frontier PreLog check, used for both import and relay validation.
+/// The relay validation wiring (`register_validate_block!`) has no native test.
+pub type GuardedExecutive = runtime_common::pre_log::RejectFrontierPreLog<Executive>;
 
 #[cfg(feature = "runtime-benchmarks")]
 #[macro_use]
@@ -1344,7 +1356,7 @@ impl_runtime_apis! {
 		}
 
 		fn execute_block(block: Block) {
-			Executive::execute_block(block)
+			GuardedExecutive::execute_block(block)
 		}
 
 		fn initialize_block(header: &<Block as BlockT>::Header) -> sp_runtime::ExtrinsicInclusionMode {
@@ -2299,9 +2311,88 @@ impl pallet_multisig::Config for Runtime {
 	type BlockNumberProvider = System;
 }
 
+/// Pallets whose calls stay available while safe mode is on and that `TxPause` can never pause:
+/// block production, runtime upgrade and the sudo multisig. Root calls skip the filter anyway.
+pub const SAFE_MODE_WHITELISTED_PALLETS: &[&str] =
+	&["System", "Timestamp", "ParachainSystem", "Sudo", "Multisig", "SafeMode", "TxPause"];
+
+pub struct SafeModeWhitelistedCalls;
+impl Contains<RuntimeCall> for SafeModeWhitelistedCalls {
+	fn contains(call: &RuntimeCall) -> bool {
+		let pallet = frame_support::traits::GetCallMetadata::get_call_metadata(call).pallet_name;
+		SAFE_MODE_WHITELISTED_PALLETS.contains(&pallet)
+	}
+}
+
+pub struct TxPauseWhitelistedCalls;
+impl Contains<pallet_tx_pause::RuntimeCallNameOf<Runtime>> for TxPauseWhitelistedCalls {
+	fn contains(full_name: &pallet_tx_pause::RuntimeCallNameOf<Runtime>) -> bool {
+		SAFE_MODE_WHITELISTED_PALLETS
+			.iter()
+			.any(|p| p.as_bytes() == full_name.0.as_slice())
+	}
+}
+
+parameter_types! {
+	pub const SafeModeEnterDuration: BlockNumber = DAYS;
+	pub const SafeModePauseListEnterDuration: BlockNumber = 2 * HOURS;
+	pub const SafeModeExtendDuration: BlockNumber = DAYS;
+}
+
+/// Accounts that may enter safe mode on their own, for `SafeModePauseListEnterDuration`. They get
+/// no other right: extending, exiting and changing the list stay with root. Starts empty.
+impl pallet_membership::Config<pallet_membership::Instance1> for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type AddOrigin = EnsureRoot<AccountId>;
+	type RemoveOrigin = EnsureRoot<AccountId>;
+	type SwapOrigin = EnsureRoot<AccountId>;
+	type ResetOrigin = EnsureRoot<AccountId>;
+	type PrimeOrigin = EnsureRoot<AccountId>;
+	type MembershipInitialized = ();
+	type MembershipChanged = ();
+	type MaxMembers = ConstU32<16>;
+	type WeightInfo = pallet_membership::weights::SubstrateWeight<Runtime>;
+}
+
+impl pallet_safe_mode::Config for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type Currency = Balances;
+	type RuntimeHoldReason = RuntimeHoldReason;
+	type WhitelistedCalls = SafeModeWhitelistedCalls;
+	// Only used by the permissionless `enter` / `extend`, which are disabled (no deposit).
+	type EnterDuration = SafeModeEnterDuration;
+	type EnterDepositAmount = ();
+	type ExtendDuration = SafeModeExtendDuration;
+	type ExtendDepositAmount = ();
+	type ForceEnterOrigin = EitherOf<
+		EnsureRootWithSuccess<AccountId, SafeModeEnterDuration>,
+		EnsureWithSuccess<
+			EnsureSignedBy<SafeModePauseList, AccountId>,
+			AccountId,
+			SafeModePauseListEnterDuration,
+		>,
+	>;
+	type ForceExtendOrigin = EnsureRootWithSuccess<AccountId, SafeModeExtendDuration>;
+	type ForceExitOrigin = EnsureRoot<AccountId>;
+	type ForceDepositOrigin = EnsureRoot<AccountId>;
+	type ReleaseDelay = ();
+	type Notify = ();
+	type WeightInfo = pallet_safe_mode::weights::SubstrateWeight<Runtime>;
+}
+
+impl pallet_tx_pause::Config for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type RuntimeCall = RuntimeCall;
+	type PauseOrigin = EnsureRoot<AccountId>;
+	type UnpauseOrigin = EnsureRoot<AccountId>;
+	type WhitelistedCalls = TxPauseWhitelistedCalls;
+	type MaxNameLen = ConstU32<256>;
+	type WeightInfo = pallet_tx_pause::weights::SubstrateWeight<Runtime>;
+}
+
 cumulus_pallet_parachain_system::register_validate_block! {
 	Runtime = Runtime,
-	BlockExecutor = cumulus_pallet_aura_ext::BlockExecutor::<Runtime, Executive>,
+	BlockExecutor = cumulus_pallet_aura_ext::BlockExecutor::<Runtime, GuardedExecutive>,
 }
 
 parameter_types! {
