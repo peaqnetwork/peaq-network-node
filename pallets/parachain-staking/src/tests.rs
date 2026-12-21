@@ -4042,26 +4042,22 @@ fn on_initialize_declares_payout_weight_when_payout_pending() {
 #[test]
 fn on_initialize_declares_cleanup_weight_when_cleanup_costs_more() {
 	ExtBuilder::default().build().execute_with(|| {
-		let most_selected = <Test as Config>::MaxTopCandidates::get();
-		crate::MaxSelectedCandidates::<Test>::put(most_selected);
+		// Like Krest (128 selected collators, 25 delegators each), where clearing the leftover
+		// snapshots takes longer than one payout. The mock's MaxTopCandidates (10) is too small
+		// for the cleanup to outweigh a 4-delegator payout in ref_time, so the selected count is
+		// stored directly: on_initialize only reads it.
+		let selected = 2 * <Test as Config>::MaxTopCandidates::get();
+		crate::MaxSelectedCandidates::<Test>::put(selected);
 		put_pending_payout();
 		let declared = declared_on_initialize();
 		let payout = payout_weight(<Test as Config>::MaxDelegatorsPerCollator::get());
-		let cleanup = cleanup_weight(most_selected);
-		let hook_reads = db_weight().reads(2);
-
-		let ref_time_from_cleanup = cleanup.ref_time() > payout.ref_time();
-		let proof_from_cleanup = cleanup.proof_size() > payout.proof_size();
+		let cleanup = cleanup_weight(selected);
 		assert!(
-			ref_time_from_cleanup || proof_from_cleanup,
-			"cleanup {cleanup:?} costs no more than payout {payout:?}: this test checks nothing"
+			cleanup.ref_time() > payout.ref_time() && cleanup.proof_size() > payout.proof_size(),
+			"cleanup {cleanup:?} does not cost more than payout {payout:?}: this test checks nothing"
 		);
-		if ref_time_from_cleanup {
-			assert_eq!(declared.ref_time(), cleanup.ref_time() + hook_reads.ref_time());
-		}
-		if proof_from_cleanup {
-			assert_eq!(declared.proof_size(), cleanup.proof_size() + hook_reads.proof_size());
-		}
+		// both dimensions come from the cleanup, plus the hook's own two reads
+		assert_eq!(declared, cleanup.saturating_add(db_weight().reads(2)));
 	});
 }
 
