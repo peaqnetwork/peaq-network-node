@@ -529,8 +529,9 @@ pub mod pallet {
 			// on_finalize returns no weight, so the payout it runs is declared here. It only does
 			// heavy work while a payout is pending (DelayedPayoutInfo set): paying one collator
 			// plus all of its delegators, or, once every author is paid, clearing up to
-			// 'MaxSelectedCandidates + 2' AtStake snapshots. Declare the larger of the two on
-			// those blocks only, so blocks without a payout keep their full capacity.
+			// 'MaxSelectedCandidates' AtStake snapshots. Both are benchmarked; declare the larger
+			// of the two on those blocks only, so blocks without a payout keep their full
+			// capacity.
 			//
 			// The exists() check relies on pallet_session's on_initialize (which sets
 			// DelayedPayoutInfo at a session boundary) running before this pallet's. Hooks run
@@ -539,8 +540,8 @@ pub mod pallet {
 			if DelayedPayoutInfo::<T>::exists() {
 				let payout =
 					<T as Config>::WeightInfo::payout_collator(T::MaxDelegatorsPerCollator::get());
-				let cleanup = T::DbWeight::get()
-					.reads_writes(6u64, (MaxSelectedCandidates::<T>::get() + 2).into());
+				let cleanup =
+					<T as Config>::WeightInfo::payout_cleanup(MaxSelectedCandidates::<T>::get());
 				// plus this hook's own reads: DelayedPayoutInfo and MaxSelectedCandidates
 				payout.max(cleanup).saturating_add(T::DbWeight::get().reads(2))
 			} else {

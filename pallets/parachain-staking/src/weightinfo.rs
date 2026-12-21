@@ -25,4 +25,7 @@ pub trait WeightInfo {
 	fn set_commission(n: u32, m: u32) -> Weight;
 	/// One payout block: one collator plus `n` of its delegators paid in `on_finalize`.
 	fn payout_collator(n: u32) -> Weight;
+	/// The block after the last payout: no author left to pay, so `on_finalize` clears the `n`
+	/// `AtStake` snapshots that are left for the paid round.
+	fn payout_cleanup(n: u32) -> Weight;
 }
