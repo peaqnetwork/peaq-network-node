@@ -670,7 +670,6 @@ benchmarks! {
 			AtStake::<T>::insert(round, &leftover, CandidatePool::<T>::get(&collator).unwrap());
 		}
 
-		// clear_prefix removes at most MaxSelectedCandidates snapshots
 		MaxSelectedCandidates::<T>::put(n);
 		DelayedPayoutInfo::<T>::put(crate::types::DelayedPayoutInfoT {
 			round,

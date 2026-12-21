@@ -4042,7 +4042,8 @@ fn on_initialize_declares_payout_weight_when_payout_pending() {
 #[test]
 fn on_initialize_declares_cleanup_weight_when_cleanup_costs_more() {
 	ExtBuilder::default().build().execute_with(|| {
-		// Like Krest (128 selected collators, 25 delegators each), where clearing the leftover
+		// Like Krest (runtime/krest: MaxCollatorCandidates 128, MaxDelegatorsPerCollator 25),
+		// where clearing the leftover
 		// snapshots takes longer than one payout. The mock's MaxTopCandidates (10) is too small
 		// for the cleanup to outweigh a 4-delegator payout in ref_time, so the selected count is
 		// stored directly: on_initialize only reads it.
