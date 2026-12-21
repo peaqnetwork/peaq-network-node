@@ -611,6 +611,41 @@ benchmarks! {
 	// 	let state = <CandidatePool<T>>::get(&collator).unwrap();
 	// 	assert!(state.delegators.into_iter().any(|x| x.owner == delegator);
 	// }
+
+	// One payout block: `payout_collator` (run from on_finalize) pays one authoring collator and
+	// all `n` of its delegators from the previous round's snapshot. This is the cost that
+	// on_initialize declares on blocks with a pending payout.
+	payout_collator {
+		let n in 0 .. T::MaxDelegatorsPerCollator::get();
+
+		// one authoring collator with `n` delegators (present in live state + the snapshot)
+		let candidates = setup_collator_candidates::<T>(T::MinCollators::get(), None);
+		let collator = candidates[0].clone();
+		fill_delegators::<T>(n, collator.clone(), 0u32);
+
+		// stand up the payout state for round 1: snapshot, one authored block, delayed info
+		let round: u32 = 1;
+		let state = CandidatePool::<T>::get(&collator).unwrap();
+		let total_stake = state.total;
+		AtStake::<T>::insert(round, &collator, state);
+		CollatorBlocks::<T>::insert(round, &collator, 1u32);
+
+		// fund the pot so every delegator earns a nonzero reward (a real transfer each)
+		let issuance = T::MinCollatorCandidateStake::get();
+		let pot = Pallet::<T>::account_id();
+		T::Currency::make_free_balance_be(&pot, issuance.saturating_add(issuance));
+		DelayedPayoutInfo::<T>::put(crate::types::DelayedPayoutInfoT {
+			round,
+			total_stake,
+			total_issuance: issuance,
+		});
+		// current round must be non-zero, else payout_collator returns early
+		Round::<T>::mutate(|r| { r.current = round + 1; });
+	}: { Pallet::<T>::payout_collator() }
+	verify {
+		// the collator's snapshot was consumed (it and its delegators were paid)
+		assert!(AtStake::<T>::get(round, &collator).is_none());
+	}
 }
 
 impl_benchmark_test_suite!(

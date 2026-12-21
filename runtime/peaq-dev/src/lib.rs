@@ -2504,3 +2504,25 @@ mod evm_call_filter_tests {
 		assert!(BaseFilter::contains(&withdraw));
 	}
 }
+
+#[cfg(test)]
+mod hook_order_tests {
+	use super::*;
+	use frame_support::traits::PalletsInfoAccess;
+
+	/// parachain_staking declares the payout weight from its on_initialize only when
+	/// DelayedPayoutInfo exists, and Session's on_initialize sets it at a session boundary.
+	/// Hooks run in construct_runtime! declaration order (AllPalletsWithSystem, not the pallet
+	/// index), so Session must be declared before ParachainStaking.
+	#[test]
+	fn session_hooks_run_before_parachain_staking() {
+		let names: Vec<&str> = AllPalletsWithSystem::infos().into_iter().map(|i| i.name).collect();
+		let pos = |name: &str| {
+			names
+				.iter()
+				.position(|n| *n == name)
+				.unwrap_or_else(|| panic!("{name} not in runtime"))
+		};
+		assert!(pos("Session") < pos("ParachainStaking"), "hook order: {names:?}");
+	}
+}

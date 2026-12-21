@@ -525,4 +525,33 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 			.saturating_add(T::DbWeight::get().reads(1))
 			.saturating_add(T::DbWeight::get().writes(1))
 	}
+	// payout_collator was generated separately from the rest of this file (2026-12-21, same CLI
+	// version and flags: --chain=peaq-local --steps=50 --repeat=20, on an Intel Xeon E5-1620 v2),
+	// because the benchmark is new. Regenerate it with the whole file on the reference machine.
+	/// Storage: `ParachainStaking::Round` (r:1 w:0)
+	/// Proof: `ParachainStaking::Round` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
+	/// Storage: `ParachainStaking::DelayedPayoutInfo` (r:1 w:0)
+	/// Proof: `ParachainStaking::DelayedPayoutInfo` (`max_values`: Some(1), `max_size`: Some(36), added: 531, mode: `MaxEncodedLen`)
+	/// Storage: `ParachainStaking::CollatorBlocks` (r:2 w:1)
+	/// Proof: `ParachainStaking::CollatorBlocks` (`max_values`: None, `max_size`: Some(56), added: 2531, mode: `MaxEncodedLen`)
+	/// Storage: `ParachainStaking::AtStake` (r:1 w:1)
+	/// Proof: `ParachainStaking::AtStake` (`max_values`: None, `max_size`: Some(4927), added: 7402, mode: `MaxEncodedLen`)
+	/// Storage: `System::Account` (r:102 w:102)
+	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
+	/// The range of component `n` is `[0, 100]`.
+	fn payout_collator(n: u32, ) -> Weight {
+		// Proof Size summary in bytes:
+		//  Measured:  `1365 + n * (186 ±0)`
+		//  Estimated: `8392 + n * (2603 ±0)`
+		// Minimum execution time: 156_449_000 picoseconds.
+		Weight::from_parts(173_575_726, 0)
+			.saturating_add(Weight::from_parts(0, 8392))
+			// Standard Error: 32_090
+			.saturating_add(Weight::from_parts(84_758_350, 0).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().reads(7))
+			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(n.into())))
+			.saturating_add(T::DbWeight::get().writes(4))
+			.saturating_add(T::DbWeight::get().writes((1_u64).saturating_mul(n.into())))
+			.saturating_add(Weight::from_parts(0, 2603).saturating_mul(n.into()))
+	}
 }

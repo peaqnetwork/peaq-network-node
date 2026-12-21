@@ -3995,3 +3995,52 @@ fn check_snapshot_is_cleared() {
 			assert_eq!(at_stake.len(), 0);
 		});
 }
+
+// `on_finalize` returns no weight, so the payout it runs (one collator plus all of its
+// delegators) must be declared from `on_initialize`. These tests pin that declaration.
+use frame_support::traits::Get as _;
+
+fn declared_on_initialize() -> frame_support::weights::Weight {
+	<StakePallet as frame_support::traits::Hooks<BlockNumber>>::on_initialize(1)
+}
+
+fn payout_weight(n: u32) -> frame_support::weights::Weight {
+	<<Test as Config>::WeightInfo as crate::WeightInfo>::payout_collator(n)
+}
+
+fn db_weight() -> frame_support::weights::RuntimeDbWeight {
+	<<Test as frame_system::Config>::DbWeight as frame_support::traits::Get<_>>::get()
+}
+
+#[test]
+fn on_initialize_declares_payout_weight_when_payout_pending() {
+	ExtBuilder::default().build().execute_with(|| {
+		crate::DelayedPayoutInfo::<Test>::put(crate::types::DelayedPayoutInfoT {
+			round: 0,
+			total_stake: 0,
+			total_issuance: 0,
+		});
+		let declared = declared_on_initialize();
+		let payout = payout_weight(<Test as Config>::MaxDelegatorsPerCollator::get());
+		let cleanup =
+			db_weight().reads_writes(6, (crate::MaxSelectedCandidates::<Test>::get() + 2).into());
+		assert!(declared.all_gte(payout), "declared {declared:?} < payout {payout:?}");
+		assert!(declared.all_gte(cleanup), "declared {declared:?} < cleanup {cleanup:?}");
+		assert!(declared.proof_size() > 0, "payout declared with no proof size: {declared:?}");
+	});
+}
+
+#[test]
+fn on_initialize_declares_only_idle_reads_without_pending_payout() {
+	ExtBuilder::default().build().execute_with(|| {
+		assert!(!crate::DelayedPayoutInfo::<Test>::exists());
+		assert_eq!(declared_on_initialize(), db_weight().reads(3));
+	});
+}
+
+#[test]
+fn payout_weight_grows_with_delegators() {
+	let max = <Test as Config>::MaxDelegatorsPerCollator::get();
+	assert!(payout_weight(max).proof_size() > payout_weight(0).proof_size());
+	assert!(payout_weight(max).ref_time() > payout_weight(0).ref_time());
+}
