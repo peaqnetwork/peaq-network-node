@@ -8766,6 +8766,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pallet-safe-mode"
+version = "21.1.0"
+source = "git+https://github.com/peaqnetwork/polkadot-sdk?branch=peaq-polkadot-stable2503-4#0548e837980715584bfdea1fb907c9a6b3186bc2"
+dependencies = [
+ "docify",
+ "frame-benchmarking",
+ "frame-support",
+ "frame-system",
+ "pallet-balances",
+ "pallet-proxy",
+ "pallet-utility",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-arithmetic",
+ "sp-runtime",
+]
+
+[[package]]
 name = "pallet-scheduler"
 version = "41.0.0"
 source = "git+https://github.com/peaqnetwork/polkadot-sdk?branch=peaq-polkadot-stable2503-4#0548e837980715584bfdea1fb907c9a6b3186bc2"
@@ -9006,6 +9024,20 @@ dependencies = [
  "serde",
  "sp-core",
  "sp-runtime",
+]
+
+[[package]]
+name = "pallet-tx-pause"
+version = "21.1.0"
+source = "git+https://github.com/peaqnetwork/polkadot-sdk?branch=peaq-polkadot-stable2503-4#0548e837980715584bfdea1fb907c9a6b3186bc2"
+dependencies = [
+ "docify",
+ "pallet-balances",
+ "pallet-proxy",
+ "pallet-utility",
+ "parity-scale-codec",
+ "polkadot-sdk-frame",
+ "scale-info",
 ]
 
 [[package]]
@@ -9346,6 +9378,7 @@ dependencies = [
  "cumulus-primitives-utility",
  "ethereum",
  "evm-tracing-events",
+ "fp-consensus",
  "fp-evm",
  "fp-rpc",
  "fp-self-contained",
@@ -9394,9 +9427,11 @@ dependencies = [
  "pallet-evm-precompile-xcm-utils",
  "pallet-evm-precompile-xtokens",
  "pallet-insecure-randomness-collective-flip",
+ "pallet-membership",
  "pallet-message-queue",
  "pallet-multisig",
  "pallet-preimage",
+ "pallet-safe-mode",
  "pallet-scheduler",
  "pallet-session",
  "pallet-sudo",
@@ -9404,6 +9439,7 @@ dependencies = [
  "pallet-transaction-payment",
  "pallet-transaction-payment-rpc-runtime-api",
  "pallet-treasury",
+ "pallet-tx-pause",
  "pallet-utility",
  "pallet-vesting",
  "pallet-xcm",
@@ -9981,6 +10017,7 @@ dependencies = [
  "cumulus-primitives-utility",
  "ethereum",
  "evm-tracing-events",
+ "fp-consensus",
  "fp-evm",
  "fp-rpc",
  "fp-self-contained",
@@ -10028,9 +10065,11 @@ dependencies = [
  "pallet-evm-precompile-xcm-utils",
  "pallet-evm-precompile-xtokens",
  "pallet-insecure-randomness-collective-flip",
+ "pallet-membership",
  "pallet-message-queue",
  "pallet-multisig",
  "pallet-preimage",
+ "pallet-safe-mode",
  "pallet-scheduler",
  "pallet-session",
  "pallet-sudo",
@@ -10038,6 +10077,7 @@ dependencies = [
  "pallet-transaction-payment",
  "pallet-transaction-payment-rpc-runtime-api",
  "pallet-treasury",
+ "pallet-tx-pause",
  "pallet-utility",
  "pallet-vesting",
  "pallet-xcm",
@@ -12444,6 +12484,7 @@ version = "4.0.0-polkadot-v1.7.2"
 dependencies = [
  "cumulus-pallet-parachain-system",
  "cumulus-primitives-core",
+ "fp-consensus",
  "frame-support",
  "frame-system",
  "log",
@@ -12451,6 +12492,7 @@ dependencies = [
  "pallet-assets",
  "pallet-block-reward",
  "pallet-evm",
+ "pallet-safe-mode",
  "pallet-transaction-payment",
  "parity-scale-codec",
  "peaq-primitives-xcm",
