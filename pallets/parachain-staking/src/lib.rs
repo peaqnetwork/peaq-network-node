@@ -526,10 +526,29 @@ pub mod pallet {
 	#[pallet::hooks]
 	impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
 		fn on_initialize(_now: BlockNumberFor<T>) -> frame_support::weights::Weight {
-			// on_finalize weight
-			// At worst, we have to make 'MaxSelectedCandidates + 2' number of deletions from
-			// AtStake
-			T::DbWeight::get().reads_writes(6u64, (MaxSelectedCandidates::<T>::get() + 2).into())
+			// on_finalize returns no weight, so the payout it runs is declared here. It only does
+			// heavy work while a payout is pending (DelayedPayoutInfo set): paying one collator
+			// plus all of its delegators, or, once every author is paid, clearing up to
+			// 'MaxSelectedCandidates' AtStake snapshots. Both are benchmarked; declare the larger
+			// of the two on those blocks only, so blocks without a payout keep their full
+			// capacity.
+			//
+			// The exists() check relies on pallet_session's on_initialize (which sets
+			// DelayedPayoutInfo at a session boundary) running before this pallet's. Hooks run
+			// in construct_runtime! declaration order, so Session must stay declared before
+			// ParachainStaking; the runtimes have a test for it.
+			if DelayedPayoutInfo::<T>::exists() {
+				let payout =
+					<T as Config>::WeightInfo::payout_collator(T::MaxDelegatorsPerCollator::get());
+				let cleanup =
+					<T as Config>::WeightInfo::payout_cleanup(MaxSelectedCandidates::<T>::get());
+				// plus this hook's own reads: DelayedPayoutInfo and MaxSelectedCandidates
+				payout.max(cleanup).saturating_add(T::DbWeight::get().reads(2))
+			} else {
+				// DelayedPayoutInfo read here, then payout_collator reads Round and
+				// DelayedPayoutInfo and returns.
+				T::DbWeight::get().reads(3)
+			}
 		}
 
 		fn on_runtime_upgrade() -> frame_support::weights::Weight {
@@ -2812,9 +2831,12 @@ pub mod pallet {
 		}
 
 		/// Handles staking reward payout for previous session for one collator and their delegators
-		/// At Worst: 5 DB Reads and 'MaxSelectedCandidate + 1' DB Writes
-		/// Complexity: O(n)
-		fn payout_collator() {
+		/// Payout block: one transfer to the collator and one per delegator (up to
+		/// MaxDelegatorsPerCollator), measured by the `payout_collator` benchmark. Cleanup block
+		/// (no author left to pay): clears up to MaxSelectedCandidates AtStake snapshots.
+		/// Both are declared in on_initialize.
+		/// `pub(crate)` so the `payout_collator` benchmark can call it.
+		pub(crate) fn payout_collator() {
 			// if there's no previous round, i.e, genesis round, then skip
 			if Self::round().current.is_zero() {
 				return;

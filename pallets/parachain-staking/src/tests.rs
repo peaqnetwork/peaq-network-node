@@ -3995,3 +3995,141 @@ fn check_snapshot_is_cleared() {
 			assert_eq!(at_stake.len(), 0);
 		});
 }
+
+// `on_finalize` returns no weight, so the payout it runs (one collator plus all of its
+// delegators) must be declared from `on_initialize`. These tests pin that declaration.
+use frame_support::traits::Get as _;
+
+fn declared_on_initialize() -> frame_support::weights::Weight {
+	<StakePallet as frame_support::traits::Hooks<BlockNumber>>::on_initialize(1)
+}
+
+fn payout_weight(n: u32) -> frame_support::weights::Weight {
+	<<Test as Config>::WeightInfo as crate::WeightInfo>::payout_collator(n)
+}
+
+fn cleanup_weight(n: u32) -> frame_support::weights::Weight {
+	<<Test as Config>::WeightInfo as crate::WeightInfo>::payout_cleanup(n)
+}
+
+// The mock uses RocksDbWeight, so every declared read and write has a cost here.
+fn db_weight() -> frame_support::weights::RuntimeDbWeight {
+	<<Test as frame_system::Config>::DbWeight as frame_support::traits::Get<_>>::get()
+}
+
+fn put_pending_payout() {
+	crate::DelayedPayoutInfo::<Test>::put(crate::types::DelayedPayoutInfoT {
+		round: 0,
+		total_stake: 0,
+		total_issuance: 0,
+	});
+}
+
+#[test]
+fn on_initialize_declares_payout_weight_when_payout_pending() {
+	ExtBuilder::default().build().execute_with(|| {
+		put_pending_payout();
+		let declared = declared_on_initialize();
+		let payout = payout_weight(<Test as Config>::MaxDelegatorsPerCollator::get());
+		let cleanup = cleanup_weight(crate::MaxSelectedCandidates::<Test>::get());
+		// the larger of the two (per dimension), plus the hook's own two reads
+		// (DelayedPayoutInfo and MaxSelectedCandidates)
+		assert_eq!(declared, payout.max(cleanup).saturating_add(db_weight().reads(2)));
+		assert!(declared.proof_size() > 0, "payout declared with no proof size: {declared:?}");
+	});
+}
+
+#[test]
+fn on_initialize_declares_cleanup_weight_when_cleanup_costs_more() {
+	ExtBuilder::default().build().execute_with(|| {
+		// Like Krest (runtime/krest: MaxCollatorCandidates 128, MaxDelegatorsPerCollator 25),
+		// where clearing the leftover
+		// snapshots takes longer than one payout. The mock's MaxTopCandidates (10) is too small
+		// for the cleanup to outweigh a 4-delegator payout in ref_time, so the selected count is
+		// stored directly: on_initialize only reads it.
+		let selected = 2 * <Test as Config>::MaxTopCandidates::get();
+		crate::MaxSelectedCandidates::<Test>::put(selected);
+		put_pending_payout();
+		let declared = declared_on_initialize();
+		let payout = payout_weight(<Test as Config>::MaxDelegatorsPerCollator::get());
+		let cleanup = cleanup_weight(selected);
+		assert!(
+			cleanup.ref_time() > payout.ref_time() && cleanup.proof_size() > payout.proof_size(),
+			"cleanup {cleanup:?} does not cost more than payout {payout:?}: this test checks nothing"
+		);
+		// both dimensions come from the cleanup, plus the hook's own two reads
+		assert_eq!(declared, cleanup.saturating_add(db_weight().reads(2)));
+	});
+}
+
+#[test]
+fn payout_cleanup_weight_counts_a_read_and_a_write_per_snapshot() {
+	// clear_prefix reads each key it removes, then deletes it
+	let per_snapshot = db_weight().reads_writes(1, 1);
+	for n in 0..<Test as Config>::MaxTopCandidates::get() {
+		let step = cleanup_weight(n + 1).saturating_sub(cleanup_weight(n));
+		assert!(
+			step.ref_time() >= per_snapshot.ref_time(),
+			"snapshot {}: {step:?} < one read and one write {per_snapshot:?}",
+			n + 1
+		);
+		assert!(step.proof_size() > 0, "snapshot {} adds no proof size", n + 1);
+	}
+}
+
+#[test]
+fn on_initialize_declares_only_idle_reads_without_pending_payout() {
+	ExtBuilder::default().build().execute_with(|| {
+		assert!(!crate::DelayedPayoutInfo::<Test>::exists());
+		let idle = db_weight().reads(3);
+		assert!(idle.ref_time() > 0, "the mock's DB reads cost nothing");
+		assert_eq!(declared_on_initialize(), idle);
+	});
+}
+
+#[test]
+fn payout_weight_is_declared_through_a_real_payout_window() {
+	ExtBuilder::default()
+		.with_balances(vec![(1, 100), (2, 100), (3, 100), (4, 100), (5, 100), (6, 100)])
+		.with_collators(vec![(1, 100), (2, 100), (3, 100)])
+		.with_delegators(vec![(4, 1, 10), (5, 2, 10), (6, 3, 10)])
+		.build()
+		.execute_with(|| {
+			let authors: Vec<Option<AccountId>> = (0u64..=30).map(|i| Some(i % 3 + 1)).collect();
+			assert_ok!(StakePallet::set_max_selected_candidates(RuntimeOrigin::root(), 3));
+			let payout = payout_weight(<Test as Config>::MaxDelegatorsPerCollator::get());
+			let cleanup = cleanup_weight(3);
+
+			// the session change at block 10 (set by pallet_session's on_initialize) opens the
+			// payout of round 1
+			roll_to(10, authors.clone());
+			assert!(crate::DelayedPayoutInfo::<Test>::exists());
+
+			// every block of the window, including the final AtStake cleanup block, declares both
+			let mut window: BlockNumber = 0;
+			while crate::DelayedPayoutInfo::<Test>::exists() {
+				let declared = declared_on_initialize();
+				assert!(
+					declared.all_gte(payout) && declared.all_gte(cleanup),
+					"block {}: declared {declared:?} < payout {payout:?} or cleanup {cleanup:?}",
+					System::block_number()
+				);
+				window += 1;
+				assert!(window < BLOCKS_PER_ROUND, "payout window did not end within the round");
+				roll_to(System::block_number() + 1, authors.clone());
+			}
+			// one payout block per author of round 1, then the cleanup block
+			assert_eq!(window, 4);
+			assert!(events().iter().any(|e| matches!(e, Event::Rewarded(..))));
+
+			// paid out and cleaned up: back to the idle reads only
+			assert_eq!(declared_on_initialize(), db_weight().reads(3));
+		});
+}
+
+#[test]
+fn payout_weight_grows_with_delegators() {
+	let max = <Test as Config>::MaxDelegatorsPerCollator::get();
+	assert!(payout_weight(max).proof_size() > payout_weight(0).proof_size());
+	assert!(payout_weight(max).ref_time() > payout_weight(0).ref_time());
+}
