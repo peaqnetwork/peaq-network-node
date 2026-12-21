@@ -4039,6 +4039,45 @@ fn on_initialize_declares_only_idle_reads_without_pending_payout() {
 }
 
 #[test]
+fn payout_weight_is_declared_through_a_real_payout_window() {
+	ExtBuilder::default()
+		.with_balances(vec![(1, 100), (2, 100), (3, 100), (4, 100), (5, 100), (6, 100)])
+		.with_collators(vec![(1, 100), (2, 100), (3, 100)])
+		.with_delegators(vec![(4, 1, 10), (5, 2, 10), (6, 3, 10)])
+		.build()
+		.execute_with(|| {
+			let authors: Vec<Option<AccountId>> = (0u64..=30).map(|i| Some(i % 3 + 1)).collect();
+			assert_ok!(StakePallet::set_max_selected_candidates(RuntimeOrigin::root(), 3));
+			let payout = payout_weight(<Test as Config>::MaxDelegatorsPerCollator::get());
+
+			// the session change at block 10 (set by pallet_session's on_initialize) opens the
+			// payout of round 1
+			roll_to(10, authors.clone());
+			assert!(crate::DelayedPayoutInfo::<Test>::exists());
+
+			// every block of the window, including the final AtStake cleanup block, declares it
+			let mut window: BlockNumber = 0;
+			while crate::DelayedPayoutInfo::<Test>::exists() {
+				let declared = declared_on_initialize();
+				assert!(
+					declared.all_gte(payout) && declared.proof_size() > 0,
+					"block {}: declared {declared:?} < payout {payout:?}",
+					System::block_number()
+				);
+				window += 1;
+				assert!(window < BLOCKS_PER_ROUND, "payout window did not end within the round");
+				roll_to(System::block_number() + 1, authors.clone());
+			}
+			// one payout block per author of round 1, then the cleanup block
+			assert_eq!(window, 4);
+			assert!(events().iter().any(|e| matches!(e, Event::Rewarded(..))));
+
+			// paid out and cleaned up: back to the idle reads only
+			assert_eq!(declared_on_initialize(), db_weight().reads(3));
+		});
+}
+
+#[test]
 fn payout_weight_grows_with_delegators() {
 	let max = <Test as Config>::MaxDelegatorsPerCollator::get();
 	assert!(payout_weight(max).proof_size() > payout_weight(0).proof_size());

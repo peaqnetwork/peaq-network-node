@@ -541,7 +541,8 @@ pub mod pallet {
 					<T as Config>::WeightInfo::payout_collator(T::MaxDelegatorsPerCollator::get());
 				let cleanup = T::DbWeight::get()
 					.reads_writes(6u64, (MaxSelectedCandidates::<T>::get() + 2).into());
-				payout.max(cleanup)
+				// plus this hook's own reads: DelayedPayoutInfo and MaxSelectedCandidates
+				payout.max(cleanup).saturating_add(T::DbWeight::get().reads(2))
 			} else {
 				// DelayedPayoutInfo read here, then payout_collator reads Round and
 				// DelayedPayoutInfo and returns.
@@ -2829,8 +2830,10 @@ pub mod pallet {
 		}
 
 		/// Handles staking reward payout for previous session for one collator and their delegators
-		/// At Worst: 5 DB Reads and 'MaxSelectedCandidate + 1' DB Writes
-		/// Complexity: O(n)
+		/// Payout block: one transfer to the collator and one per delegator (up to
+		/// MaxDelegatorsPerCollator), measured by the `payout_collator` benchmark. Cleanup block
+		/// (no author left to pay): clears up to MaxSelectedCandidates AtStake snapshots.
+		/// Both are declared in on_initialize.
 		/// `pub(crate)` so the `payout_collator` benchmark can call it.
 		pub(crate) fn payout_collator() {
 			// if there's no previous round, i.e, genesis round, then skip

@@ -641,10 +641,14 @@ benchmarks! {
 		});
 		// current round must be non-zero, else payout_collator returns early
 		Round::<T>::mutate(|r| { r.current = round + 1; });
+		// events are not deposited at block 0; a real block number includes their cost
+		System::<T>::set_block_number(One::one());
+		let pot_before = T::Currency::free_balance(&pot);
 	}: { Pallet::<T>::payout_collator() }
 	verify {
-		// the collator's snapshot was consumed (it and its delegators were paid)
+		// the collator's snapshot was consumed and the rewards really left the pot
 		assert!(AtStake::<T>::get(round, &collator).is_none());
+		assert!(T::Currency::free_balance(&pot) < pot_before);
 	}
 }
 

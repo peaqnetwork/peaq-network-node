@@ -543,11 +543,11 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 		// Proof Size summary in bytes:
 		//  Measured:  `1365 + n * (186 ±0)`
 		//  Estimated: `8392 + n * (2603 ±0)`
-		// Minimum execution time: 156_449_000 picoseconds.
-		Weight::from_parts(173_575_726, 0)
+		// Minimum execution time: 155_980_000 picoseconds.
+		Weight::from_parts(162_810_784, 0)
 			.saturating_add(Weight::from_parts(0, 8392))
-			// Standard Error: 32_090
-			.saturating_add(Weight::from_parts(84_758_350, 0).saturating_mul(n.into()))
+			// Standard Error: 124_275
+			.saturating_add(Weight::from_parts(85_352_287, 0).saturating_mul(n.into()))
 			.saturating_add(T::DbWeight::get().reads(7))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(n.into())))
 			.saturating_add(T::DbWeight::get().writes(4))
