@@ -2542,7 +2542,8 @@ mod delegator_cap_tests {
 	use parity_scale_codec::{Encode, MaxEncodedLen};
 
 	parameter_types! {
-		/// The cap the runtime had before this change.
+		/// The cap the runtime had before this change. Not `ConstU32<100>`: `Candidate` needs
+		/// `PartialEq` on its cap type, which `ConstU32` does not implement.
 		#[derive(Debug, PartialEq, Eq)]
 		pub const OldCap: u32 = 100;
 	}
@@ -2568,7 +2569,8 @@ mod delegator_cap_tests {
 		record
 	}
 
-	fn at_stake_proof_bound() -> u64 {
+	/// MaxEncodedLen of one AtStake value at the runtime's cap (the storage key is not included).
+	fn at_stake_value_max_len() -> u64 {
 		Candidate::<AccountId, Balance, Cap>::max_encoded_len() as u64
 	}
 
@@ -2617,10 +2619,13 @@ mod delegator_cap_tests {
 	/// runtime's cap; weights generated for a smaller cap fail this.
 	#[test]
 	fn cleanup_weight_budgets_a_full_record_per_snapshot() {
+		let max = at_stake_value_max_len();
+		// 63: last step for peaq's 64 candidates; 127: last step for Krest's 128, which uses
+		// these same weights.
 		for n in [0u32, 63, 127] {
 			let step = StakingWeights::payout_cleanup(n + 1).proof_size() -
 				StakingWeights::payout_cleanup(n).proof_size();
-			assert!(step >= at_stake_proof_bound(), "n={n}: {step} < {}", at_stake_proof_bound());
+			assert!(step >= max, "n={n}: {step} < {max}");
 		}
 	}
 
@@ -2628,6 +2633,7 @@ mod delegator_cap_tests {
 	#[test]
 	fn payout_weight_budgets_a_full_record() {
 		let proof = StakingWeights::payout_collator(0).proof_size();
-		assert!(proof >= at_stake_proof_bound(), "{proof} < {}", at_stake_proof_bound());
+		let max = at_stake_value_max_len();
+		assert!(proof >= max, "{proof} < {max}");
 	}
 }
