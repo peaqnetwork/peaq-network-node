@@ -879,7 +879,7 @@ pub mod staking {
 			pub const MaxDelegationsPerRound: u32 = 1;
 			/// Maximum delegators per collator
 			#[derive(Debug, PartialEq, Eq)]
-			pub const MaxDelegatorsPerCollator: u32 = 100;
+			pub const MaxDelegatorsPerCollator: u32 = 300;
 			/// Maximum 8 collators per delegator at launch, will be increased later
 			#[derive(Debug, PartialEq, Eq)]
 			pub const MaxCollatorsPerDelegator: u32 = 8;
