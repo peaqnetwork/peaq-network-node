@@ -23,7 +23,7 @@ use parachains_common::{
 };
 use polkadot_parachain::primitives::Sibling;
 use polkadot_runtime_common::xcm_sender::{ExponentialPrice, NoPriceForMessageDelivery};
-use runtime_common::{AccountIdToLocation, FixedRateOfForeignAsset};
+use runtime_common::{AccountIdToLocation, FixedRateOfForeignAsset, SafeModeXcmPause};
 use sp_runtime::{
 	traits::{ConstU32, Convert, MaybeEquivalence},
 	Perbill,
@@ -627,8 +627,8 @@ impl pallet_message_queue::Config for Runtime {
 	// The XCMP queue pallet is only ever able to handle the `Sibling(ParaId)` origin:
 	type QueueChangeHandler = NarrowOriginToSibling<XcmpQueue>;
 	// NarrowOriginToSibling calls XcmpQueue's is_paused if Origin is sibling. Allows all other
-	// origins
-	type QueuePausedQuery = NarrowOriginToSibling<XcmpQueue>;
+	// origins. SafeModeXcmPause holds every queue while safe mode is on.
+	type QueuePausedQuery = (NarrowOriginToSibling<XcmpQueue>, SafeModeXcmPause<Runtime>);
 	type WeightInfo = ();
 	type ServiceWeight = MessageQueueServiceWeight;
 

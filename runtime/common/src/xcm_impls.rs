@@ -121,3 +121,14 @@ impl<T: ExecutionPaymentRate, R: TakeRevenue> Drop for FixedRateOfForeignAsset<T
 		}
 	}
 }
+
+/// Pauses every inbound XCM queue while safe mode is on. Messages stay queued and are processed
+/// after safe mode ends.
+pub struct SafeModeXcmPause<T>(PhantomData<T>);
+impl<T: pallet_safe_mode::Config, Origin> frame_support::traits::QueuePausedQuery<Origin>
+	for SafeModeXcmPause<T>
+{
+	fn is_paused(_origin: &Origin) -> bool {
+		pallet_safe_mode::Pallet::<T>::is_entered()
+	}
+}
