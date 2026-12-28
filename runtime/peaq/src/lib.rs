@@ -2494,3 +2494,108 @@ mod hook_order_tests {
 		assert!(pos("Session") < pos("ParachainStaking"), "hook order: {names:?}");
 	}
 }
+
+#[cfg(test)]
+mod delegator_cap_tests {
+	use super::*;
+	use frame_support::{
+		parameter_types,
+		storage::{storage_prefix, unhashed},
+		StorageHasher, Twox64Concat,
+	};
+	use parachain_staking::{
+		types::{Candidate, Stake},
+		WeightInfo as _,
+	};
+	use parity_scale_codec::{Encode, MaxEncodedLen};
+
+	parameter_types! {
+		/// The cap the runtime had before this change.
+		#[derive(Debug, PartialEq, Eq)]
+		pub const OldCap: u32 = 100;
+	}
+
+	type Cap = <Runtime as parachain_staking::Config>::MaxDelegatorsPerCollator;
+	type StakingWeights = <Runtime as parachain_staking::Config>::WeightInfo;
+
+	fn account(i: u32) -> AccountId {
+		let mut raw = [0u8; 32];
+		raw[..4].copy_from_slice(&i.to_le_bytes());
+		AccountId::from(raw)
+	}
+
+	/// A collator record as a cap-100 runtime stored it, with all 100 delegator slots used.
+	fn full_cap_100_record() -> Candidate<AccountId, Balance, OldCap> {
+		let mut record = Candidate::new(account(0), 1_000);
+		for i in 1..=100u32 {
+			assert_eq!(
+				record.delegators.try_insert(Stake { owner: account(i), amount: i.into() }),
+				Ok(true)
+			);
+		}
+		record
+	}
+
+	fn at_stake_proof_bound() -> u64 {
+		Candidate::<AccountId, Balance, Cap>::max_encoded_len() as u64
+	}
+
+	/// Raising the cap needs no storage migration: records written under cap 100 read back
+	/// unchanged from both storage items whose value type is bounded by the cap.
+	#[test]
+	fn cap_100_records_read_back_under_the_runtime_cap() {
+		sp_io::TestExternalities::default().execute_with(|| {
+			let old = full_cap_100_record();
+			let bytes = old.encode();
+			let collator = account(0);
+			let round: u32 = 7;
+
+			let pool_key = parachain_staking::CandidatePool::<Runtime>::hashed_key_for(&collator);
+			unhashed::put_raw(&pool_key, &bytes);
+			let pool = ParachainStaking::candidate_pool(&collator).expect("CandidatePool decodes");
+			assert_eq!(pool.encode(), bytes);
+
+			let mut at_stake_key = storage_prefix(b"ParachainStaking", b"AtStake").to_vec();
+			at_stake_key.extend(Twox64Concat::hash(&round.encode()));
+			at_stake_key.extend(Twox64Concat::hash(&collator.encode()));
+			unhashed::put_raw(&at_stake_key, &bytes);
+			let snapshot = ParachainStaking::at_stake(round, &collator).expect("AtStake decodes");
+			assert_eq!(snapshot.encode(), bytes);
+		});
+	}
+
+	#[test]
+	fn a_collator_holds_up_to_300_delegators() {
+		assert_eq!(Cap::get(), 300);
+		let mut record = Candidate::<AccountId, Balance, Cap>::new(account(0), 1_000);
+		for i in 1..=300u32 {
+			assert_eq!(
+				record.delegators.try_insert(Stake { owner: account(i), amount: i.into() }),
+				Ok(true),
+				"delegator {i} rejected"
+			);
+		}
+		assert!(record
+			.delegators
+			.try_insert(Stake { owner: account(301), amount: 301 })
+			.is_err());
+	}
+
+	/// The cleanup weight must budget one full AtStake record per snapshot it clears, at the
+	/// runtime's cap; weights generated for a smaller cap fail this.
+	#[test]
+	fn cleanup_weight_budgets_a_full_record_per_snapshot() {
+		for n in [0u32, 63, 127] {
+			let step = StakingWeights::payout_cleanup(n + 1).proof_size() -
+				StakingWeights::payout_cleanup(n).proof_size();
+			assert!(step >= at_stake_proof_bound(), "n={n}: {step} < {}", at_stake_proof_bound());
+		}
+	}
+
+	/// The payout reads one AtStake record, so its weight must budget at least that much.
+	#[test]
+	fn payout_weight_budgets_a_full_record() {
+		let proof = StakingWeights::payout_collator(0).proof_size();
+		assert!(proof >= at_stake_proof_bound(), "{proof} < {}", at_stake_proof_bound());
+	}
+}
