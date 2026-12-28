@@ -525,9 +525,10 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 			.saturating_add(T::DbWeight::get().reads(1))
 			.saturating_add(T::DbWeight::get().writes(1))
 	}
-	// payout_collator was generated separately from the rest of this file (2026-12-21, same CLI
+	// payout_collator was generated separately from the rest of this file (2026-12-26, same CLI
 	// version and flags: --chain=peaq-local --steps=50 --repeat=20, on an Intel Xeon E5-1620 v2),
-	// because the benchmark is new. Regenerate it with the whole file on the reference machine.
+	// with MaxDelegatorsPerCollator = 300. The other functions in this file still reflect a cap
+	// of 100. Regenerate the whole file with the cap at 300 on the reference machine.
 	/// Storage: `ParachainStaking::Round` (r:1 w:0)
 	/// Proof: `ParachainStaking::Round` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
 	/// Storage: `ParachainStaking::DelayedPayoutInfo` (r:1 w:0)
@@ -535,28 +536,28 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Storage: `ParachainStaking::CollatorBlocks` (r:2 w:1)
 	/// Proof: `ParachainStaking::CollatorBlocks` (`max_values`: None, `max_size`: Some(56), added: 2531, mode: `MaxEncodedLen`)
 	/// Storage: `ParachainStaking::AtStake` (r:1 w:1)
-	/// Proof: `ParachainStaking::AtStake` (`max_values`: None, `max_size`: Some(4927), added: 7402, mode: `MaxEncodedLen`)
-	/// Storage: `System::Account` (r:102 w:102)
+	/// Proof: `ParachainStaking::AtStake` (`max_values`: None, `max_size`: Some(14527), added: 17002, mode: `MaxEncodedLen`)
+	/// Storage: `System::Account` (r:302 w:302)
 	/// Proof: `System::Account` (`max_values`: None, `max_size`: Some(128), added: 2603, mode: `MaxEncodedLen`)
-	/// The range of component `n` is `[0, 100]`.
+	/// The range of component `n` is `[0, 300]`.
 	fn payout_collator(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
-		//  Measured:  `1365 + n * (186 ±0)`
-		//  Estimated: `8392 + n * (2603 ±0)`
-		// Minimum execution time: 155_980_000 picoseconds.
-		Weight::from_parts(162_810_784, 0)
-			.saturating_add(Weight::from_parts(0, 8392))
-			// Standard Error: 124_275
-			.saturating_add(Weight::from_parts(85_352_287, 0).saturating_mul(n.into()))
+		//  Measured:  `1385 + n * (184 ±0)`
+		//  Estimated: `17992 + n * (2603 ±0)`
+		// Minimum execution time: 164_588_000 picoseconds.
+		Weight::from_parts(131_803_175, 0)
+			.saturating_add(Weight::from_parts(0, 17992))
+			// Standard Error: 76_216
+			.saturating_add(Weight::from_parts(89_579_737, 0).saturating_mul(n.into()))
 			.saturating_add(T::DbWeight::get().reads(7))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(n.into())))
 			.saturating_add(T::DbWeight::get().writes(4))
 			.saturating_add(T::DbWeight::get().writes((1_u64).saturating_mul(n.into())))
 			.saturating_add(Weight::from_parts(0, 2603).saturating_mul(n.into()))
 	}
-	// payout_cleanup was generated the same way as payout_collator above (2026-12-21, same CLI
-	// version and flags, --extrinsic=payout_cleanup, on an Intel Xeon E5-1620 v2). Regenerate it
-	// with the whole file on the reference machine.
+	// payout_cleanup was generated the same way as payout_collator above (2026-12-26, same CLI
+	// version and flags, --extrinsic=payout_cleanup, on an Intel Xeon E5-1620 v2, cap 300).
+	// Regenerate it with the whole file on the reference machine.
 	/// Storage: `ParachainStaking::Round` (r:1 w:0)
 	/// Proof: `ParachainStaking::Round` (`max_values`: Some(1), `max_size`: Some(12), added: 507, mode: `MaxEncodedLen`)
 	/// Storage: `ParachainStaking::DelayedPayoutInfo` (r:1 w:1)
@@ -566,21 +567,21 @@ impl<T: frame_system::Config> crate::WeightInfo for WeightInfo<T> {
 	/// Storage: `ParachainStaking::MaxSelectedCandidates` (r:1 w:0)
 	/// Proof: `ParachainStaking::MaxSelectedCandidates` (`max_values`: Some(1), `max_size`: Some(4), added: 499, mode: `MaxEncodedLen`)
 	/// Storage: `ParachainStaking::AtStake` (r:64 w:64)
-	/// Proof: `ParachainStaking::AtStake` (`max_values`: None, `max_size`: Some(4927), added: 7402, mode: `MaxEncodedLen`)
+	/// Proof: `ParachainStaking::AtStake` (`max_values`: None, `max_size`: Some(14527), added: 17002, mode: `MaxEncodedLen`)
 	/// The range of component `n` is `[0, 64]`.
 	fn payout_cleanup(n: u32, ) -> Weight {
 		// Proof Size summary in bytes:
 		//  Measured:  `495 + n * (77 ±0)`
-		//  Estimated: `3521 + n * (7402 ±0)`
-		// Minimum execution time: 83_819_000 picoseconds.
-		Weight::from_parts(118_210_274, 0)
+		//  Estimated: `3521 + n * (17002 ±0)`
+		// Minimum execution time: 64_195_000 picoseconds.
+		Weight::from_parts(70_813_876, 0)
 			.saturating_add(Weight::from_parts(0, 3521))
-			// Standard Error: 66_834
-			.saturating_add(Weight::from_parts(867_839, 0).saturating_mul(n.into()))
+			// Standard Error: 7_609
+			.saturating_add(Weight::from_parts(1_671_533, 0).saturating_mul(n.into()))
 			.saturating_add(T::DbWeight::get().reads(4))
 			.saturating_add(T::DbWeight::get().reads((1_u64).saturating_mul(n.into())))
 			.saturating_add(T::DbWeight::get().writes(1))
 			.saturating_add(T::DbWeight::get().writes((1_u64).saturating_mul(n.into())))
-			.saturating_add(Weight::from_parts(0, 7402).saturating_mul(n.into()))
+			.saturating_add(Weight::from_parts(0, 17002).saturating_mul(n.into()))
 	}
 }
